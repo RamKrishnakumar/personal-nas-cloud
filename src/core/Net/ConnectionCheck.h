@@ -122,6 +122,9 @@ private:
 
     bool m_routerDone = false;
     bool m_publicDone = false;
+
+    /// Makes finished() one-shot per start(). See conclude() for why it has to be.
+    bool m_concluded = false;
 };
 
 /**

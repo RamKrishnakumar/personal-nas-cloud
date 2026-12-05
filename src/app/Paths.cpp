@@ -33,7 +33,15 @@ void configureApplicationMetadata()
     // would be "NestDrive" that yields a pointless nested
     // "NestDrive/NestDrive/" directory. Leaving it empty gives a plain
     // "<AppData>/NestDrive". Nothing here relies on it: config.ini is opened by
-    // explicit path rather than through QSettings' native location.
+    // explicit path through configFile() rather than through QSettings' native
+    // location, so changing this would not move anybody's settings.
+
+    // Shown in the window title and reported in bug reports. Without it the title
+    // carried a hardcoded "v0.5" for the whole of v0.6 and v0.7.
+#ifdef NESTDRIVE_VERSION_STRING
+    QCoreApplication::setApplicationVersion(
+        QStringLiteral(NESTDRIVE_VERSION_STRING));
+#endif
 }
 
 namespace paths {
@@ -48,6 +56,17 @@ QString cacheDirectory()
 {
     return ensureDirectory(
         QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+}
+
+QString configFile()
+{
+    // Created here, unlike databaseFile() below: AppConfig has to be able to write
+    // the file on first launch, and QSettings will not make a missing parent.
+    const QString directory = dataDirectory();
+    if (directory.isEmpty())
+        return QString();
+
+    return QDir(directory).absoluteFilePath(QStringLiteral("config.ini"));
 }
 
 QString databaseFile()

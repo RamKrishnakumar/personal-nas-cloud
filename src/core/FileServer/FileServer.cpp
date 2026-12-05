@@ -20,6 +20,8 @@
 #include <QDebug>
 #include <QHostAddress>
 #include <QNetworkInterface>
+
+#include "core/Net/LocalAddress.h"
 #include <QSslCertificate>
 #include <QTimer>
 
@@ -287,6 +289,12 @@ bool FileServer::start(quint16 port)
     if (m_useHttps) {
         if (m_sslConfiguration.isNull()) {
             qWarning() << "[Server] ❌ HTTPS requested but no certificate loaded.";
+
+            // Recorded where the window will look for it. Without this the caller
+            // could only report the generic start failure, which for this cause reads
+            // as a port conflict and sends the owner looking for another process.
+            m_tlsErrorString =
+                QStringLiteral("HTTPS was requested but no certificate is loaded.");
             return false;
         }
         m_server->setTlsConfiguration(m_sslConfiguration);
@@ -298,6 +306,12 @@ bool FileServer::start(quint16 port)
     if (!m_server->start(port))
         return false;
 
+    // Logged because it is the first thing anybody asks for when a device on the
+    // same network cannot reach the server, and because getting this address wrong
+    // is exactly what went undetected for two releases. See
+    // core::preferredLanAddress().
+    qInfo().noquote() << "[Server] On this network:" << localIP() << "port" << m_port;
+
     // Started after listening, so the scanner's busy check sees a live server and
     // yields immediately if someone is already transferring.
     if (m_warmupEnabled && m_scanner) {
@@ -307,6 +321,13 @@ bool FileServer::start(quint16 port)
 
     emit serverStarted(localIP(), m_port);
     return true;
+}
+
+QString FileServer::listenErrorString() const
+{
+    // http::HttpServer is a QTcpServer, so this is the socket's own message rather
+    // than anything this layer invented.
+    return m_server ? m_server->errorString() : QString();
 }
 
 void FileServer::stop()
@@ -340,35 +361,13 @@ int FileServer::activeStreams() const
 
 QString FileServer::localIP() const
 {
-    // Prefer a private LAN address. Picking the first non-loopback entry, as v0.5
-    // did, can land on a VPN or virtual adapter that other devices cannot reach.
-    QString fallback;
+    // The work is core::preferredLanAddress(), in nestdrive_core, so that a test can
+    // reach it — see the header there for the bug that made moving it worth doing.
+    const QString address = core::preferredLanAddress();
 
-    for (const QNetworkInterface& interface : QNetworkInterface::allInterfaces()) {
-        const auto flags = interface.flags();
-        if (!flags.testFlag(QNetworkInterface::IsUp)
-            || !flags.testFlag(QNetworkInterface::IsRunning)
-            || flags.testFlag(QNetworkInterface::IsLoopBack)) {
-            continue;
-        }
-
-        for (const QNetworkAddressEntry& entry : interface.addressEntries()) {
-            const QHostAddress address = entry.ip();
-            if (address.protocol() != QAbstractSocket::IPv4Protocol)
-                continue;
-
-            if (address.isInSubnet(QHostAddress(QStringLiteral("192.168.0.0")), 16)
-                || address.isInSubnet(QHostAddress(QStringLiteral("10.0.0.0")), 8)
-                || address.isInSubnet(QHostAddress(QStringLiteral("172.16.0.0")), 12)) {
-                return address.toString();
-            }
-
-            if (fallback.isEmpty())
-                fallback = address.toString();
-        }
-    }
-
-    return fallback.isEmpty() ? QStringLiteral("127.0.0.1") : fallback;
+    // Loopback only when there is genuinely nothing else. Honest, and visibly wrong
+    // in the window, which is what it should look like.
+    return address.isEmpty() ? QStringLiteral("127.0.0.1") : address;
 }
 
 QString FileServer::overlayIP() const

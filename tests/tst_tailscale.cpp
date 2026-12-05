@@ -47,6 +47,14 @@ private slots:
     void reportsOfflineWhenLoggedOut();
     void survivesUnparseableStatus();
 
+    void readsTheBackendStateVerbatim();
+    void readsWhetherMagicDnsIsEnabled();
+    void countsPeersAndOnlinePeersSeparately();
+    void doesNotClaimMagicDnsIsOffWhenTheCliDoesNotSay();
+    void marksTheStatusAsUnansweredWhenTheCliFails();
+    void readsTheNamesCertificatesCanBeIssuedFor();
+    void readsTheNodesHealthWarningsVerbatim();
+
     void writesACertificateAndKey();
     void passesTheRequestedPathsToTheCli();
     void refusesToIssueWithoutADnsName();
@@ -209,6 +217,112 @@ void TestTailscale::survivesUnparseableStatus()
 
     QVERIFY(!status.isOnline);
     QVERIFY(status.dnsName.isEmpty());
+}
+
+void TestTailscale::readsTheBackendStateVerbatim()
+{
+    // Kept rather than collapsed into isOnline. "NeedsLogin", "Stopped" and
+    // "NoState" need three different things from the owner, and a window that says
+    // only "offline" leaves them to work out which.
+    QCOMPARE(fake()->status().backendState, QStringLiteral("Running"));
+    QCOMPARE(fake("logged_out")->status().backendState,
+             QStringLiteral("NeedsLogin"));
+}
+
+void TestTailscale::readsWhetherMagicDnsIsEnabled()
+{
+    const core::TailscaleStatus ready = fake()->status();
+    QVERIFY(ready.magicDnsEnabled);
+
+    // The trailing root label is stripped here too. It arrives as
+    // "tail1a2b3c.ts.net." and would otherwise produce a name with two dots in the
+    // middle when joined to a host.
+    QCOMPARE(ready.magicDnsSuffix, QStringLiteral("tail1a2b3c.ts.net"));
+
+    // The state that explains the whole "works here, fails on every other device"
+    // report: the node is up, the server is listening, the certificate is valid, and
+    // the name in the URL resolves nowhere.
+    const core::TailscaleStatus noDns = fake("no_magicdns")->status();
+    QVERIFY(noDns.isOnline);
+    QVERIFY(!noDns.magicDnsEnabled);
+    QCOMPARE(noDns.magicDnsSuffix, QStringLiteral("tail1a2b3c.ts.net"));
+}
+
+void TestTailscale::countsPeersAndOnlinePeersSeparately()
+{
+    // The fixture has two peers, one of them online. Counting only the total would
+    // report a tailnet with a device on it as ready to view from when every one of
+    // those devices is switched off.
+    const core::TailscaleStatus status = fake()->status();
+    QCOMPARE(status.peerCount, 2);
+    QCOMPARE(status.onlinePeerCount, 1);
+
+    const core::TailscaleStatus alone = fake("no_peers")->status();
+    QCOMPARE(alone.peerCount, 0);
+    QCOMPARE(alone.onlinePeerCount, 0);
+    QVERIFY(alone.isOnline);          // This node is up; there is just nobody else.
+}
+
+void TestTailscale::doesNotClaimMagicDnsIsOffWhenTheCliDoesNotSay()
+{
+    // An older CLI answers with no CurrentTailnet object at all. Both fields then
+    // read as absent, and the diagnosis has to tell that apart from MagicDNS being
+    // switched off — otherwise it sends the owner to change a setting that was
+    // already correct. The suffix being empty is the signal it keys on.
+    const core::TailscaleStatus status = fake("old_cli")->status();
+
+    QVERIFY(status.isOnline);
+    QVERIFY(!status.magicDnsEnabled);
+    QVERIFY(status.magicDnsSuffix.isEmpty());
+}
+
+void TestTailscale::marksTheStatusAsUnansweredWhenTheCliFails()
+{
+    // answered distinguishes "the service said the node is logged out" from "nothing
+    // answered at all", which are different problems with different fixes.
+    QVERIFY(fake()->status().answered);
+    QVERIFY(fake("logged_out")->status().answered);
+
+    QVERIFY(!fake("bad_json")->status().answered);
+
+    const NoTailscaleOnPath guard;
+    const core::Tailscale absent(m_tmp->path() + QStringLiteral("/not-here.exe"));
+    QVERIFY(!absent.status().answered);
+}
+
+void TestTailscale::readsTheNamesCertificatesCanBeIssuedFor()
+{
+    // CertDomains is the daemon's own answer to "are HTTPS certificates enabled for
+    // this tailnet". Before it was read, the only way to find out was to request a
+    // certificate and fail — so the owner's first experience of automatic HTTPS was
+    // an error message.
+    const core::TailscaleStatus ready = fake()->status();
+    QCOMPARE(ready.certDomains,
+             QStringList{ QStringLiteral("nestdrive.tail1a2b3c.ts.net") });
+
+    // Absent entirely when they are not enabled, which is why an empty list is a
+    // meaningful answer rather than a missing one.
+    QVERIFY(fake("no_https")->status().certDomains.isEmpty());
+}
+
+void TestTailscale::readsTheNodesHealthWarningsVerbatim()
+{
+    QVERIFY(fake()->status().healthWarnings.isEmpty());
+
+    // The state found on a real Windows install: on the tailnet, online, serving,
+    // and unable to resolve MagicDNS names itself. Nothing in NestDrive could deduce
+    // that — Tailscale says it outright, and passing it through unedited is what
+    // lets the owner judge what it costs them.
+    const core::TailscaleStatus unhealthy = fake("unhealthy")->status();
+
+    QCOMPARE(unhealthy.healthWarnings.size(), 2);
+    QVERIFY(unhealthy.healthWarnings.first().contains(
+        QLatin1String("failed to set the DNS configuration")));
+
+    // Still online and still otherwise correct, which is the point: a health warning
+    // is not a reason to report the node as down.
+    QVERIFY(unhealthy.isOnline);
+    QVERIFY(unhealthy.magicDnsEnabled);
 }
 
 void TestTailscale::writesACertificateAndKey()

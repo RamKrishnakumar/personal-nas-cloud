@@ -7,10 +7,12 @@ namespace app {
 /**
  * @brief Per-user locations NestDrive writes to.
  *
- * Deliberately not next to the executable. config.ini lives there for historical
- * reasons and because a user edits it by hand, but a database and a thumbnail
- * cache must not: Program Files is read-only for a standard account, and on
- * Linux and macOS an installed binary's directory is not writable either.
+ * Deliberately not next to the executable, and as of v0.7 that includes
+ * config.ini. Program Files is read-only for a standard account, an installed
+ * binary's directory is not writable on Linux or macOS either, and writing inside
+ * a macOS .app bundle breaks its signature. Everything NestDrive owns — the
+ * database, the caches, the settings and any certificate it manages itself — lives
+ * in one per-user directory instead.
  *
  * All of these depend on QCoreApplication's organization and application names
  * being set before first use. See app::configureApplicationMetadata().
@@ -19,6 +21,19 @@ namespace paths {
 
 /** Directory for data that must survive, created if missing. Empty on failure. */
 QString dataDirectory();
+
+/**
+ * @brief Full path to config.ini, in the per-user data directory.
+ *
+ * The same directory as the database rather than AppConfigLocation, which on
+ * Windows is a different folder from AppDataLocation (Local against Roaming). One
+ * folder holding everything is the difference between "open NestDrive's folder" and
+ * "open one of NestDrive's two folders, the other one".
+ *
+ * Empty when no writable location exists, which AppConfig::configPath() treats as a
+ * reason to fall back rather than as a fatal error.
+ */
+QString configFile();
 
 /** Directory for data that can be regenerated, created if missing. */
 QString cacheDirectory();

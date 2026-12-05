@@ -1,5 +1,8 @@
 #include "core/Net/Upnp.h"
 
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QUdpSocket>
 #include <QtTest>
 
 /**
@@ -56,6 +59,10 @@ private slots:
     void reportsNothingForAnAbsentElement();
     void readsAFaultWithItsCode();
     void findsNoFaultInASuccessfulResponse();
+
+    // ── Discovery, driven live ────────────────────────────────────────────
+    void survivesAGatewayThatAnswers();
+    void reportsFailureWhenNothingAnswers();
 };
 
 namespace {
@@ -350,6 +357,117 @@ void TestUpnp::findsNoFaultInASuccessfulResponse()
     // positive here would turn every successful call into a failure.
     QVERIFY(core::upnp::parseSoapFault(QByteArray(SuccessResponse)).isEmpty());
     QVERIFY(core::upnp::parseSoapFault(QByteArray()).isEmpty());
+}
+
+// ── Discovery, driven live ──────────────────────────────────────────────────
+//
+// The first tests in this file to drive discover() rather than a parser, and they
+// exist because the gap between the two is where a crash lived for two releases.
+// Everything above takes a byte array and returns a value; none of it touches the
+// socket whose lifetime was the actual defect.
+
+void TestUpnp::survivesAGatewayThatAnswers()
+{
+    // The regression test for a crash that reached the owner as "the application
+    // closes itself a second or two after it opens, every time".
+    //
+    // discover() used to destroy its own QUdpSocket from inside that socket's
+    // readyRead handler. That tears down the socket notifier the event dispatcher is
+    // part-way through activating, and the access violation surfaces inside
+    // QObject::doActivate() — in Qt6Core, with no frame of ours anywhere on the
+    // stack, which is what made it expensive to find:
+    //
+    //     Faulting module: Qt6Cored.dll   Exception code: 0xc0000005
+    //     doActivate<0>(QObject*, int, void**)   qobject.cpp:4155
+    //
+    // What kept it hidden is that it needs a gateway which actually *answers*. On a
+    // network where nothing replies, discovery takes its timeout path instead, which
+    // resets the socket from a timer and is perfectly safe. Every machine this was
+    // developed on had UPnP switched off at the router, so this path had never once
+    // run — and no test reached it either, because the suite stopped at the parsers.
+
+    // Somewhere for LOCATION to point that is guaranteed closed: bound to claim a
+    // port, then released. The description fetch then fails immediately instead of
+    // waiting out RequestTimeoutMs. Parsing a real document is covered above; this
+    // test is only about surviving the socket teardown.
+    quint16 deadPort = 0;
+    {
+        QTcpServer closed;
+        QVERIFY(closed.listen(QHostAddress::LocalHost, 0));
+        deadPort = closed.serverPort();
+    }
+
+    // Stands in for the router, and answers every search it receives — which is what
+    // a real gateway does. UpnpClient searches for two device types, so this replies
+    // more than once, and the later reply must not start a second fetch.
+    QUdpSocket gateway;
+    QVERIFY(gateway.bind(QHostAddress::LocalHost, 0));
+
+    const QByteArray reply = QByteArray("HTTP/1.1 200 OK\r\n"
+                                        "CACHE-CONTROL: max-age=1800\r\n"
+                                        "LOCATION: http://127.0.0.1:")
+                             + QByteArray::number(deadPort)
+                             + "/rootDesc.xml\r\n"
+                               "ST: urn:schemas-upnp-org:device:"
+                               "InternetGatewayDevice:1\r\n\r\n";
+
+    connect(&gateway, &QUdpSocket::readyRead, &gateway, [&gateway, reply]() {
+        while (gateway.hasPendingDatagrams()) {
+            QHostAddress from;
+            quint16      fromPort = 0;
+
+            QByteArray datagram(int(gateway.pendingDatagramSize()), Qt::Uninitialized);
+            gateway.readDatagram(datagram.data(), datagram.size(), &from, &fromPort);
+
+            gateway.writeDatagram(reply, from, fromPort);
+        }
+    });
+
+    core::UpnpClient client;
+    client.setDiscoveryEndpoint(QHostAddress::LocalHost, gateway.localPort());
+
+    QSignalSpy finished(&client, &core::UpnpClient::discoveryFinished);
+    client.discover();
+
+    // Before the fix this line did not fail: the process died reaching it.
+    QVERIFY(finished.wait(core::UpnpClient::DiscoveryTimeoutMs
+                          + core::UpnpClient::RequestTimeoutMs));
+
+    // Once, however many times the gateway answered. Two emissions would re-run the
+    // whole of MainWindow::applyRemoteMethod, which rebuilds objects — the hazard
+    // ConnectionCheck::conclude() guards against for the same reason.
+    QCOMPARE(finished.count(), 1);
+
+    // False, because nothing was listening on deadPort to serve a description. The
+    // verdict is incidental here; arriving at one at all is the test.
+    QCOMPARE(finished.first().at(0).toBool(), false);
+}
+
+void TestUpnp::reportsFailureWhenNothingAnswers()
+{
+    // The other half, and the path every development machine took: an endpoint with
+    // nothing behind it. Worth holding down because it is the common case on real
+    // networks — plenty of routers ship with UPnP off — and because the failure has
+    // to stay an ordinary reported outcome rather than anything louder.
+    quint16 deadPort = 0;
+    {
+        QUdpSocket closed;
+        QVERIFY(closed.bind(QHostAddress::LocalHost, 0));
+        deadPort = closed.localPort();
+    }
+
+    core::UpnpClient client;
+    client.setDiscoveryEndpoint(QHostAddress::LocalHost, deadPort);
+
+    QSignalSpy finished(&client, &core::UpnpClient::discoveryFinished);
+    client.discover();
+
+    QVERIFY(finished.wait(core::UpnpClient::DiscoveryTimeoutMs + 2'000));
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.first().at(0).toBool(), false);
+
+    // The reason is shown to the owner, so it has to say something.
+    QVERIFY(!client.lastError().isEmpty());
 }
 
 QTEST_MAIN(TestUpnp)

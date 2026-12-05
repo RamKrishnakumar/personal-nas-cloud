@@ -16,6 +16,9 @@
 
 #include <QObject>                  // Base class for all Qt objects — required for signals/slots
 #include <QTimer>                   // Provides the repeating timer that triggers IP checks
+class QHostInfo;                    // Only a reference is needed in this header; the
+                                    // lookup itself lives in the .cpp.
+
 #include <QNetworkAccessManager>    // Qt's HTTP engine — handles all GET requests
 #include <QString>                  // Qt's Unicode string class
 
@@ -38,13 +41,21 @@ public:
      * Must be called before start(). Credentials are read from config.ini
      * via AppConfig — never hardcoded in source.
      *
+     * @param updateHostname What to name in the update request. For a No-IP account
+     *        login this is the hostname itself; for a DDNS Key it is the keyword
+     *        `all.ddnskey.com`, meaning every hostname the key covers.
+     * @param publicHostname The address actually shared and served. Used only to
+     *        check that it resolves here — which is a different question from whether
+     *        the update was accepted, and the one that goes wrong silently. Pass the
+     *        same value as @p updateHostname when there is no distinction.
+     *
      * @param username  Your No-IP account username
      * @param password  Your No-IP account password
-     * @param hostname  The DDNS hostname to update (e.g. nestdrive.ddns.org)
      */
     void setCredentials(const QString& username,
                         const QString& password,
-                        const QString& hostname);
+                        const QString& updateHostname,
+                        const QString& publicHostname);
 
     /**
      * @brief Starts the repeating timer and runs an immediate first check.
@@ -84,6 +95,25 @@ signals:
      */
     void updateFailed(const QString& error);
 
+    /**
+     * @brief No-IP accepted the update, and the hostname still does not resolve to us.
+     *
+     * The check that exists because its absence cost an evening. A hostname can be
+     * configured in a No-IP account as a **Web Redirect** rather than a DNS host. In
+     * that mode the update API stores the address and answers `nochg <your ip>` —
+     * a complete success by every signal this class had — while the public A record
+     * goes on pointing at No-IP's own servers, which HTTP-redirect port 80 to a
+     * target typed into their web interface months ago.
+     *
+     * Nothing in NestDrive could see that. The updater reported success every five
+     * minutes, the log agreed, and the published link resolved to an AWS address in
+     * Virginia. Resolving the name and comparing is one lookup and settles it.
+     *
+     * @param detail Ready to show: names the hostname, both addresses, and the
+     *        configuration that usually explains the difference.
+     */
+    void hostnameMismatch(const QString& detail);
+
 private slots:
     /**
      * @brief Runs one full IP-check-and-update cycle.
@@ -98,11 +128,30 @@ private slots:
      */
     void updateNow();
 
+    /** Compares the resolved address against the one No-IP accepted. */
+    void onHostnameResolved(const QHostInfo& info);
+
 private:
+    /**
+     * @brief Asks DNS what the hostname actually points at.
+     *
+     * Only after No-IP has accepted an update, so a failure here is never about
+     * credentials. Asynchronous: a blocking lookup on the GUI thread would stall the
+     * window for the resolver's timeout.
+     */
+    void verifyHostname(const QString& expectedIp);
+
+    /// The address No-IP last confirmed, pending the DNS cross-check.
+    QString m_expectedIp;
+
     // ── Credentials (loaded from config.ini, never hardcoded) ─────────────────
     QString m_username;   ///< No-IP account username
     QString m_password;   ///< No-IP account password
-    QString m_hostname;   ///< DDNS hostname to keep updated (e.g. nestdrive.ddns.org)
+    /// What the update request names. A hostname, or a DDNS Key keyword.
+    QString m_updateHostname;
+
+    /// The address actually shared. What the DNS cross-check resolves.
+    QString m_publicHostname;
 
     // ── State ─────────────────────────────────────────────────────────────────
     QString m_lastWanIp;  ///< Last WAN IP we successfully pushed to No-IP.

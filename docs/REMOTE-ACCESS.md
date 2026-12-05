@@ -10,9 +10,10 @@ measures which one applies rather than asking you to know.**
 | **Tailscale** | devices signed into your tailnet | no | **yes** |
 | **Public link** | anyone with the link | yes | no |
 
-The choice lives in the control bar (*Auto / Tailscale / Public link / This network
-only*) and in `config.ini` as `[Remote] method`. Auto prefers the public link where it
-works, because that is the one that needs nothing installed on the viewing device.
+The choice lives in the control bar and in **Settings → Remote access** (*Auto /
+Tailscale / Public link / This network only*), stored as `[Remote] method`. Auto
+prefers the public link where it works, because that is the one that needs nothing
+installed on the viewing device.
 
 It is one or the other, never both at once: the two need certificates for different
 names, and Qt exposes no server-side SNI hook, so one listener can present exactly one
@@ -197,24 +198,51 @@ overlay.
 ### On the machine running NestDrive
 
 1. Install Tailscale and sign in: `tailscale up`.
-2. Enable HTTPS certificates for your tailnet, once, at
-   <https://login.tailscale.com/admin/dns> → **HTTPS Certificates** → Enable. Without
-   this, certificate requests fail and NestDrive reports the reason in the **Remote
-   access** dialog.
-3. In `config.ini`, set `useHttps=true` under `[Server]`. Leave `[Remote]` at its
-   defaults.
-4. Start NestDrive. It finds Tailscale, reads this machine's MagicDNS name, requests a
-   certificate, and writes it to `certPath` and `keyPath`.
+2. Enable **MagicDNS** and **HTTPS Certificates** for your tailnet, once, at
+   <https://login.tailscale.com/admin/dns>.
+3. Start NestDrive and press **Start Server**.
 
-Step 3 is what makes NestDrive request a certificate at all. With `useHttps=false` it
-asks for nothing and leaves `certPath`/`keyPath` alone — the library is still reachable
-over the overlay, just as `http://`. That is not the hole it appears to be: **Tailscale
-already encrypts the traffic end to end**, so what plain HTTP costs here is the
-browser padlock and the secure-context features that depend on it, not
-confidentiality.
+That is the whole of it. There is nothing to edit, and in particular **do not set
+`useHttps`** — see the note below. NestDrive finds Tailscale, reads this machine's
+MagicDNS name, requests a certificate into its own pair of files, and switches the
+running server from `http` to `https` as soon as it arrives, without a restart.
 
-The window's status bar then shows both addresses, and **Remote access…** shows the
-remote one with its expiry.
+Step 2 is the one that cannot be done from here, and skipping either half produces a
+failure that looks nothing like its cause:
+
+- **Without HTTPS Certificates**, no certificate can be issued. NestDrive now reads
+  `CertDomains` from `tailscale status` and says so outright, rather than finding out
+  by requesting one and failing.
+- **Without MagicDNS**, the name in the URL resolves on no device at all. The server
+  listens perfectly, the certificate is valid, nothing appears in any log — because no
+  request ever arrives — and the link fails everywhere except the machine serving it.
+  **Settings → Remote access** reports this one specifically.
+
+### What `useHttps` does, and why it is ignored here
+
+`useHttps=true` means "serve HTTPS using *my own* certificate at `certPath`/`keyPath`",
+and it is for the public-link method only. Up to v0.7 it was consulted on this path
+too, and setting it was actively harmful twice over:
+
+- Its default `cert.pem` is not shipped with a release — deliberately, since one
+  shared private key is worse than none — so the server refused to start, naming a
+  file the owner had never been told to create.
+- Where the file did exist, it was a certificate for a public hostname, which cannot
+  cover a `.ts.net` name. Presenting it over MagicDNS gives a name mismatch: the one
+  certificate error browsers will not quietly let anyone past.
+
+The only way out was to point `certPath` at NestDrive's own managed file by hand, in a
+`config.ini` that on Windows lived somewhere unwritable. From v0.8 the managed
+certificate wins on this path whatever `useHttps` says, and the decision is covered by
+`tests/tst_tlsselection.cpp` so it cannot be reordered back.
+
+Serving plain HTTP over the overlay, while waiting for a certificate or with
+`useTailscaleCert=false`, is not the hole it appears to be: **Tailscale already
+encrypts the traffic end to end**, so what plain HTTP costs here is the browser
+padlock and the secure-context features that depend on it, not confidentiality.
+
+The window then shows both addresses in their own rows, each with a Copy button, and
+**Settings → Remote access** shows the stage the setup has reached.
 
 ### On each viewing device
 
@@ -228,6 +256,90 @@ https://nestdrive.tail1a2b3c.ts.net:9090
 **Use the name, not the `100.x.y.z` address.** The certificate is issued for the name,
 so connecting by address produces exactly the browser warning that having a real
 certificate is meant to remove.
+
+Three things are commonly believed about this and all three are wrong, each costing
+somebody an afternoon of changing settings that cannot help:
+
+- **An exit node is not involved.** An exit node changes where that device's ordinary
+  internet traffic goes. It has no bearing on reaching this machine.
+- **No port has to be forwarded.** That is the other method entirely, in §5.
+- **This is not a public link.** Somebody who is not signed into your tailnet cannot
+  open it at all, which is the point.
+
+---
+
+## 4a. When it works here and not there
+
+Every one of these used to show up in the window the same way — a missing address and
+nothing else — and they need different things done about them. NestDrive now reports
+which, in **Settings → Remote access**, as a stage with a next step. The list is
+`core::RemoteStage` in `src/core/Remote/RemoteDiagnostics.h`, and the order is the
+order they have to be fixed in.
+
+| What it says | What is actually wrong | What to do |
+|---|---|---|
+| Tailscale is not installed | No binary beside NestDrive or on `PATH` | Install it; or set the path in **Settings → Tailscale** |
+| Tailscale is not responding | The binary ran; the background service did not answer | Start Tailscale from the tray or menu bar |
+| Tailscale is switched off | Signed in, connection turned off | `tailscale up`, or its own menu |
+| Tailscale is not signed in | No tailnet, so no name and no certificate | Sign in with the account the viewing devices use |
+| MagicDNS is turned off | The name resolves nowhere | Enable it at `login.tailscale.com/admin/dns` |
+| The server is not running | Everything else is ready | **Start Server** |
+| Serving without a certificate | Either waiting, or HTTPS certificates are not enabled | The dialog distinguishes the two and says which |
+| The certificate is for a different name | Browsers will refuse it outright | **Re-check**, which requests one for this name |
+| Ready, but no other device is online | Nothing here is wrong | Sign the viewing device in |
+
+### What Tailscale itself is complaining about
+
+`tailscale status` carries a `Health` array, and NestDrive now shows it verbatim
+whatever the stage says. On a real Windows install it turned up this:
+
+```
+"Health": [
+  "Tailscale failed to set the DNS configuration of your device: Access is denied.",
+  "Access is denied."
+]
+```
+
+**Be precise about what this does and does not break**, because it is easy to read it
+as the explanation for everything and then spend an afternoon on the wrong thing.
+
+The Tailscale service could not write DNS settings onto its own network adapter on
+*this* machine. So:
+
+- **This machine cannot resolve MagicDNS names.** `ping phone.tail1a2b3c.ts.net` from
+  here fails, and so would opening another peer's web interface by name.
+- **Other devices can still resolve this machine's name.** Their own Tailscale client
+  does that resolution, from the tailnet's DNS, and is unaffected by a failure here.
+- **Peer-to-peer connectivity is unaffected.** The node is online, has its overlay
+  address, and `tailscale cert` works — which is why a certificate is issued
+  regardless.
+
+So it is a real fault worth fixing, and it is *not* on its own a reason another device
+cannot open the link. On Windows, in order:
+
+1. Restart the service as Administrator — `net stop Tailscale` then
+   `net start Tailscale`, or Services → Tailscale → Restart.
+2. Sign out and back in: `tailscale up --reset`.
+3. Reinstall Tailscale, which rebuilds the virtual adapter.
+4. As a workaround, `tailscale set --accept-dns=false` stops Tailscale managing DNS
+   here at all. The warning goes away and so does name resolution *from* this
+   machine; nothing changes for the devices connecting *to* it.
+
+### Testing the listener
+
+**Settings → Remote access → Test the connection** opens one TCP connection to the
+MagicDNS name and port and closes it again, sending nothing. A success establishes
+three things that are otherwise guesswork: something is listening, it is listening on
+that interface rather than only on loopback, and the name resolves.
+
+It does **not** prove a peer can reach the server, and the dialog says so next to the
+result. A connection from this machine to its own address never leaves the local
+network stack, so it passes whether or not the same connection would be dropped
+arriving from outside — which is exactly the firewall case being ruled out. On macOS
+in particular, the application firewall prompts once for an unsigned binary and then
+denies silently for ever if that prompt was dismissed; check **System Settings →
+Network → Firewall → Options**. The only test that settles reachability is opening the
+link on the other device.
 
 ### Renewal
 
@@ -291,8 +403,11 @@ On Windows, [win-acme](https://www.win-acme.com/) is a single executable:
 wacs.exe --target manual --host nestdrive.ddns.net --store pemfiles --pemfilespath .
 ```
 
-Point `certPath` and `keyPath` at the files it writes. The loader accepts EC or RSA
-keys and full chains, so whatever it produces will work.
+Point **Settings → Public link** at the files it writes — the file pickers there
+check both exist before saving, and the dialog refuses to let these be the same files
+as NestDrive's own managed pair, since those are rewritten on every renewal. Tick
+**Serve HTTPS using my own certificate** on the same page. The loader accepts EC or
+RSA keys and full chains, so whatever win-acme produces will work.
 
 **HTTP-01 needs inbound port 80 forwarded too**, for the challenge. If your provider
 blocks inbound 80 — plausible on a residential line — use **DNS-01** instead, which
@@ -350,3 +465,174 @@ The renewer now tests the name as well as the date, via
 `CertRenewer::covers()`, matching against subject alternative names only because
 that is what browsers do. And **every** renewal decision is logged, including the ones
 where nothing happens.
+
+---
+
+## 5a. When No-IP says it worked and the link still does not
+
+Diagnosed on a real account, and worth writing down because every signal NestDrive
+had said the setup was correct.
+
+The symptom was a public link that never connected. The log said:
+
+```
+[DDNS] No-IP response: "nochg 117.247.31.59"
+[DDNS] ✅ Updated. IP: "117.247.31.59"
+```
+
+`nochg` is a success in the DynDNS v2 protocol. It establishes three things: the
+credentials were accepted, the account owns the hostname, and the address stored
+against it is the one just sent. What it does **not** establish is what the hostname
+resolves to — and that turned out to be a different thing entirely:
+
+```
+$ nslookup nestdrive.ddns.net 1.1.1.1
+Address: 34.199.8.144          ← an AWS host belonging to No-IP
+
+$ curl -i http://nestdrive.ddns.net/
+HTTP/1.1 302 Found
+location: https://116.73.44.156    ← a stale address, typed in months earlier
+```
+
+The hostname was configured as a **Web Redirect** rather than a **DNS Host (A)**
+record. In that mode No-IP keeps the address the update API sends — which is why the
+update succeeds for ever — while the public A record points at their own servers,
+which HTTP-redirect port 80 to a target entered by hand on their website.
+
+Nothing can be reached that way:
+
+- A browser resolving the name gets No-IP's server, not your machine.
+- On the server's port there is nothing listening there, so the link times out.
+- On port 80 it is redirected to an address typed in by hand, losing the port.
+- No certificate authority will issue for the name, because an HTTP-01 challenge
+  validates against No-IP's server rather than yours.
+
+**The fix is on no-ip.com:** open the hostname and change its type to
+**DNS Host (A)**. A redirect and a DNS host are different products that look alike in
+the dashboard.
+
+### What NestDrive does about it now
+
+`DdnsUpdater` resolves the hostname after every accepted update and compares the
+answer against the address No-IP confirmed. A mismatch is reported in the window, in
+the Remote access dialog and in the log, and names the record type rather than only
+the symptom — see `DdnsUpdater::hostnameMismatch`.
+
+That check is one DNS lookup. Not having it is what made this take an evening:
+the updater reported success every five minutes, and the one question nobody was
+asking was what the name actually pointed at.
+
+### Two more things this turned up
+
+**The connection override is now in the Settings dialog.** When the router will not
+answer UPnP, `classifyConnection()` returns Unknown and `resolveRemoteMethod()`
+refuses the public link rather than hand out a guess that times out. The owner can
+settle it — the WAN address on the router's admin page against whatismyip.com — and
+recording that answer used to mean hand-editing `config.ini`, which on an installed
+Windows build is a file under Program Files that cannot be written. **Settings →
+Public link → This connection.**
+
+**The Tailscale certificate is no longer served on the public method.** It is issued
+for a `.ts.net` name and cannot cover a DDNS hostname, so presenting it put a name
+mismatch in front of every visitor — worse than plain HTTP, because it teaches
+whoever was sent the link to click through the warning that distinguishes a real
+interception from an expected one. The public method now serves plain HTTP until a
+certificate covering the hostname exists, and the window says plainly that the
+password is exposed until then. See `tests/tst_tlsselection.cpp`.
+
+### DDNS Keys: two hostnames, not one
+
+No-IP offers two ways to authenticate an update client, and the second changes the
+shape of the configuration in a way that is easy to miss.
+
+An **account login** uses your No-IP email and password, and the hostname you update
+is the hostname you share. One name, one job.
+
+A **DDNS Key** is a credential pair generated per group of hostnames, separate from
+your account login, and the recommended choice. With a key, No-IP's
+[documented client setup](https://www.noip.com/support/knowledgebase/how-to-setup-and-use-a-ddns-key)
+is:
+
+| Field | Value |
+|---|---|
+| Username | the DDNS Key's username |
+| Password | the DDNS Key's password |
+| Hostname | `all.ddnskey.com` |
+
+`all.ddnskey.com` is a **keyword, not an address**. It means "every hostname this key
+covers". Nobody can open it — the domain is No-IP's — and the address you actually
+share stays the record you created, such as `nestdrive.ddns.net`.
+
+So the two are different values, and NestDrive has two fields:
+
+```ini
+[DDNS]
+username=<ddns key username>
+password=<ddns key password>
+hostname=nestdrive.ddns.net      ; shared, served, certified
+updateHostname=all.ddnskey.com   ; sent in the update request
+```
+
+In the application: **Settings → Public link → Hostname** and **Hostname to update**.
+Leave the second empty for an account login.
+
+Until v0.8 there was one field doing both jobs, so entering what No-IP's instructions
+tell you to enter produced a working updater and a published link pointing at
+`all.ddnskey.com` — updates succeeding every five minutes, a clean log, and a link
+that could never work. `all.ddnskey.com` is now refused in the public hostname field
+with a message naming the field it belongs in; see
+`tests/tst_settingsdraft.cpp::rejectsTheDdnsKeyKeywordAsThePublicHostname`.
+
+The DNS cross-check in §5a resolves the **public** hostname for the same reason —
+resolving the keyword would report a mismatch on every correctly configured key.
+
+### What a DDNS provider does and does not give you
+
+Worth stating plainly, because assuming otherwise leads to a lot of wasted effort:
+
+> **No-IP does not provide HTTPS for your server.** Plain dynamic DNS is *only* DNS —
+> it keeps a name pointing at your changing address. Nothing proxies your traffic,
+> nothing terminates TLS, and No-IP never sees a request.
+
+So on the public method the certificate is entirely yours to obtain and install, for
+the hostname you own — §5 step 3. A padlock appears because NestDrive presents a
+certificate a browser accepts, not because of anything the DNS provider did.
+
+Two things are easy to confuse with it:
+
+- **Paid SSL certificates** sold in the No-IP dashboard. Those are a certificate you
+  buy and then install here yourself; Let's Encrypt is free and does the same job.
+- **No-IP Tunnels** (beta at the time of writing). That *is* a proxy: it terminates
+  TLS on their infrastructure and forwards to an agent on your machine, so it needs
+  no port forwarding and no certificate of yours. It is a different product with
+  different trade-offs — their servers see your traffic — and NestDrive does not
+  integrate with it. If port forwarding turns out to be impossible on your
+  connection, it is worth knowing about.
+
+### The provider is currently No-IP specifically
+
+`DdnsUpdater` posts to `dynupdate.no-ip.com` and that endpoint is compiled in. The
+protocol it speaks — DynDNS v2 — is used by several providers, so making the endpoint
+configurable would be a small change; it has not been made because nothing has asked
+for a second provider yet. Until it is, a hostname from another provider will not be
+updated by these fields even when it resolves, and the Settings dialog says so.
+
+### The address shown for "this network" was wrong
+
+Found when a device on the same network could not reach a running server. NestDrive
+was advertising `172.30.128.1`, which on that machine is
+`vEthernet (WSL (Hyper-V firewall))` — an adapter that exists only inside the machine.
+The real address was `192.168.1.100` on the Wi-Fi adapter.
+
+The old test was "is this an RFC 1918 private address", which sounds exactly right
+and is the property every virtual switch also has: `172.16.0.0/12` covers
+`172.30.128.1`, and `QNetworkInterface::allInterfaces()` returned it first. Anyone
+with WSL, Hyper-V, Docker or VirtualBox installed got an unreachable address, and the
+symptom — a connection timeout — is indistinguishable from the server being down.
+
+It now asks the operating system instead of guessing: connecting a UDP socket sends
+no packet and makes the kernel report which local address it would use to reach the
+internet, which is by definition the one on the interface holding the default route.
+See `core::preferredLanAddress()` and `tests/tst_localaddress.cpp`. The address is
+also logged on every start, because it is the first thing anyone needs when a device
+on the same network cannot connect.

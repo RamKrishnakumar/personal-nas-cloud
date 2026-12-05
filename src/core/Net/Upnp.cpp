@@ -216,7 +216,33 @@ void UpnpClient::discover()
 
             // Stop listening before fetching, so later replies cannot start a second
             // fetch while this one is in flight.
-            m_ssdp.reset();
+            //
+            // Handed to the event loop rather than destroyed here, and the difference
+            // is the whole of a crash. This lambda runs *inside* the socket's own
+            // readyRead emission, so destroying the socket here deletes the sender
+            // from its own slot and leaves QObject::doActivate() walking a connection
+            // list that no longer exists:
+            //
+            //     Faulting module: Qt6Cored.dll   Exception code: 0xc0000005
+            //     doActivate<0>(QObject*, int, void**)   qobject.cpp:4155
+            //
+            // Nothing of ours appears on the stack, which is what made it expensive to
+            // find. It also only happens when a gateway actually answers: a network
+            // where nothing replies takes the timeout path below, which resets the
+            // socket from a timer and is perfectly safe. So the bug sat here through
+            // two releases and surfaced the day this household's router started
+            // answering SSDP — presenting as "the application crashes on launch".
+            //
+            // disconnect() first, so that datagrams arriving in the turn before the
+            // deletion is processed cannot re-enter this lambda and start a second
+            // fetch. m_ssdp is left null, which the timeout below already reads as
+            // "already answered".
+            if (auto* socket = m_ssdp.release()) {
+                socket->disconnect();
+                socket->close();
+                socket->deleteLater();
+            }
+
             fetchDeviceDescription(location);
             return;
         }

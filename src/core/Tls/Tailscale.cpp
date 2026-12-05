@@ -141,6 +141,54 @@ TailscaleStatus Tailscale::status() const
 
     const QJsonObject root = document.object();
 
+    result.answered     = true;
+    result.backendState = root.value(QStringLiteral("BackendState")).toString();
+
+    // The tailnet's own view of itself. MagicDNSEnabled is the one field here that
+    // explains a whole class of report — the server is up, the certificate is valid,
+    // and no other device can open the link, because the name does not resolve.
+    const QJsonObject tailnet =
+        root.value(QStringLiteral("CurrentTailnet")).toObject();
+
+    result.magicDnsSuffix =
+        withoutRootLabel(tailnet.value(QStringLiteral("MagicDNSSuffix")).toString());
+    result.magicDnsEnabled =
+        tailnet.value(QStringLiteral("MagicDNSEnabled")).toBool();
+
+    // Whether certificates can be issued at all, straight from the daemon instead of
+    // being discovered by a failed request.
+    const QJsonArray certDomains =
+        root.value(QStringLiteral("CertDomains")).toArray();
+
+    for (const QJsonValue& value : certDomains) {
+        const QString domain = withoutRootLabel(value.toString());
+        if (!domain.isEmpty())
+            result.certDomains.append(domain);
+    }
+
+    // The node's own complaints, unedited. See TailscaleStatus::healthWarnings for
+    // the one that matters most and why paraphrasing these would lose it.
+    const QJsonArray health = root.value(QStringLiteral("Health")).toArray();
+    for (const QJsonValue& value : health) {
+        const QString warning = value.toString().trimmed();
+        if (!warning.isEmpty())
+            result.healthWarnings.append(warning);
+    }
+
+    // Peers, counted rather than listed: what the window needs to say is whether
+    // there is anything on the tailnet to view from, not which devices they are.
+    //
+    // Deliberately not treated as proof of anything about this server. A peer being
+    // up means the overlay has another member, not that it can reach port 9090 here —
+    // a local firewall rule sits between those two facts. See
+    // core::diagnoseRemoteAccess(), which keeps them separate.
+    const QJsonObject peers = root.value(QStringLiteral("Peer")).toObject();
+    for (auto peer = peers.constBegin(); peer != peers.constEnd(); ++peer) {
+        ++result.peerCount;
+        if (peer.value().toObject().value(QStringLiteral("Online")).toBool())
+            ++result.onlinePeerCount;
+    }
+
     // Read Self regardless of BackendState. A node that has just been brought up,
     // or one that is reachable but not yet fully "Running", still knows its own
     // name — and reporting the name while flagging it offline is more useful to the
@@ -162,8 +210,7 @@ TailscaleStatus Tailscale::status() const
         }
     }
 
-    result.isOnline = root.value(QStringLiteral("BackendState")).toString()
-                          == QLatin1String("Running")
+    result.isOnline = result.backendState == QLatin1String("Running")
                       && !result.dnsName.isEmpty();
 
     return result;

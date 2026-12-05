@@ -113,6 +113,7 @@ void ConnectionCheck::start()
     m_publicIp.clear();
     m_routerDone = false;
     m_publicDone = false;
+    m_concluded  = false;
 
     fetchPublicAddress();
 
@@ -185,7 +186,20 @@ void ConnectionCheck::conclude()
     if (!m_routerDone || !m_publicDone)
         return;
 
-    m_result = classifyConnection(m_routerWanIp, m_publicIp);
+    // Emitted at most once per start(), and the guard is not defensive padding.
+    // Three separate UpnpClient signals land in this function — externalAddressReceived,
+    // failed and discoveryFinished — and a router that answers discovery and then
+    // fails the address request reaches it twice. Each emission runs the whole of
+    // MainWindow::applyRemoteMethod(), which recreates the certificate renewer,
+    // restarts the DDNS updater and may request a certificate: work that is wasteful
+    // the second time and, because it destroys and rebuilds objects, exactly the kind
+    // that must not happen while an earlier emission of this signal is still on the
+    // stack.
+    if (m_concluded)
+        return;
+
+    m_concluded = true;
+    m_result    = classifyConnection(m_routerWanIp, m_publicIp);
 
     qInfo().noquote() << "[Connection]" << explanation();
 

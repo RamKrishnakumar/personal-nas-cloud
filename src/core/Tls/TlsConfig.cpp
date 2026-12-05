@@ -1,5 +1,7 @@
 #include "core/Tls/TlsConfig.h"
 
+#include "app/Paths.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -12,9 +14,33 @@ namespace core {
 
 QString resolveTlsPath(const QString& path)
 {
-    return QDir::isAbsolutePath(path)
-               ? path
-               : QCoreApplication::applicationDirPath() + QLatin1Char('/') + path;
+    if (path.isEmpty() || QDir::isAbsolutePath(path))
+        return path;
+
+    // Beside the executable first, but only when a file is actually there. That is
+    // where `sh scripts/gen-cert.sh` and the CMake copy rule put cert.pem and
+    // key.pem, and a development build should go on finding them.
+    const QString beside =
+        QCoreApplication::applicationDirPath() + QLatin1Char('/') + path;
+
+    if (QFile::exists(beside))
+        return beside;
+
+    // Otherwise the per-user data directory, which is the fix for a bug that made
+    // automatic HTTPS impossible on every real Windows install. The managed
+    // Tailscale certificate is a *relative* path by default, so it resolved to
+    // C:\Program Files\NestDrive\tailscale-cert.pem — a location a standard account
+    // cannot write. `tailscale cert` therefore failed with a permission error on a
+    // machine where everything else about the setup was correct, and the server went
+    // on serving plain HTTP over its .ts.net name with no explanation to be found.
+    //
+    // The same reasoning applies to an AppImage, whose mount is read-only, and to a
+    // macOS .app bundle, where writing into Contents/MacOS breaks the signature.
+    const QString perUser = app::paths::dataDirectory();
+    if (!perUser.isEmpty())
+        return QDir(perUser).absoluteFilePath(path);
+
+    return beside;
 }
 
 namespace {

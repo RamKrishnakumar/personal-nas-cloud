@@ -6,6 +6,7 @@ Runs directly on the OS with zero browser dependency — lightweight, fast, and 
 ---
 
 ## Table of Contents
+- [Documentation](#documentation)
 - [Overview](#overview)
 - [Features](#features)
 - [Tech Stack](#tech-stack)
@@ -17,6 +18,27 @@ Runs directly on the OS with zero browser dependency — lightweight, fast, and 
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
+
+---
+
+## Documentation
+
+**If you are using NestDrive, start with the [User Guide](docs/GUIDE.md).** It covers
+choosing the folder to share, the three ways of reaching your files from outside the
+house, setting up a public link (router port forwarding and a dynamic DNS hostname),
+email notifications, HTTPS, and what to check when something is not working.
+
+The same guide is built into the application — press **User guide** on the toolbar.
+It is compiled into the binary rather than fetched, because it is most needed exactly
+when the network is not cooperating. There is only one copy of the text:
+`docs/GUIDE.md` is what the application renders.
+
+| Document | For | Covers |
+|---|---|---|
+| [GUIDE.md](docs/GUIDE.md) | **Users** | Setup, remote access, port forwarding, DDNS, email, HTTPS, troubleshooting |
+| [REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md) | Users and developers | Remote access in depth, with the reasoning and the failure modes |
+| [CI-CD.md](docs/CI-CD.md) | Developers | Pipelines, packaging, release process, debugging techniques |
+| [MANUAL-TESTS.md](docs/MANUAL-TESTS.md) | Developers | Acceptance checks that cannot be automated |
 
 ---
 
@@ -86,20 +108,41 @@ MyNAS/
 
 ## Configuration
 
-NestDrive reads credentiaons from a local `config.ini` file that is 
-**never commited to GitHub**.
+**Use the Settings button in the application.** Nothing here has to be edited by
+hand: the storage folder, the port, how the library is reached from outside, the
+Tailscale program's location and your own certificate paths are all in there, with
+the current status of each shown beside it.
 
-### Setup
+Settings are stored in a `config.ini` that is **never committed to GitHub**, since it
+holds credentials. From v0.7 it lives in a per-user directory rather than beside the
+executable:
 
-1. Copy the exmaple config: cp config.ini.example config.ini
+| Platform | Location |
+|---|---|
+| Windows | `%APPDATA%\NestDrive\config.ini` |
+| macOS | `~/Library/Application Support/NestDrive/config.ini` |
+| Linux | `~/.local/share/NestDrive/config.ini` |
 
-2. Edit `config.ini` with your real values:
-- No-IP username and password
-- Your DDNS hostname
-- NAS root drive path
+The Settings dialog shows the exact path under **Advanced**, and the same directory
+holds the database, the thumbnail caches and any certificate NestDrive manages itself.
 
-3. Place `config.ini` next to `MyNAS.exe` in the build folder too
-4. Run the app - it loads credentials automatically at startup
+### Why it moved
+
+Beside the executable is not writable on an installed build. On Windows that is
+`C:\Program Files\NestDrive`, where a standard account cannot write — so every
+setting changed in the window was silently forgotten, and the file was never created
+for anyone to hand-edit either. Inside a macOS `.app` bundle it is signed payload,
+and inside a Linux AppImage the mount is read-only and vanishes on exit.
+
+A `config.ini` in either old location is imported once, automatically, the first time
+the new one is absent. Nothing is deleted, and a file already in the new location
+always wins.
+
+### Editing the file directly
+
+Still supported, and occasionally useful for a backup or for copying a setup between
+machines. Close NestDrive first — it writes the file on exit from the Settings dialog
+and will overwrite your edits. `config.ini.example` documents every key.
 
 ---
 
@@ -115,8 +158,20 @@ page. Nothing needs to be built.
 | **Linux (x86_64)** | `NestDrive-<version>-linux-x86_64.AppImage` | `chmod +x` and run. No installation. TIFF photos get no thumbnail — see [docs/CI-CD.md §6](docs/CI-CD.md). |
 
 Video features need `ffmpeg` on `PATH`; photos, browsing and sharing work without it.
-Reaching your library from outside the house is set up in the app under
-**Remote access…** — see [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md).
+Reaching your library from outside the house is set up in the app under **Settings →
+Remote access**, which reports exactly how far the setup has got and what is stopping
+it — see [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md).
+
+### Upgrading on Windows
+
+NestDrive keeps running in the notification area after its window is closed, and
+Windows will not let a running program be overwritten. Up to v0.7 the installer hit
+that and reported:
+
+> Error opening file for writing: `C:\Program Files\NestDrive\MyNAS.exe`
+
+From v0.8 the installer notices, offers to close NestDrive, and waits for it to go.
+On an older installer, quit NestDrive from its tray icon first.
 
 ### Opening it on macOS the first time
 
@@ -208,13 +263,26 @@ The binary will be output to build/ or build/Release/.
 ctest --test-dir build --output-on-failure -j 2
 ```
 
-33 suites. Two notes that cost real time to rediscover:
+37 suites. Two notes that cost real time to rediscover:
 
 - **On Windows the Qt DLLs must be on `PATH`**, or every suite exits `0xc0000135`
   (`STATUS_DLL_NOT_FOUND`) with no output at all —
   `export PATH="/c/Qt/6.10.3/mingw_64/bin:/c/Qt/Tools/mingw1310_64/bin:$PATH"`.
 - **`-j 2`, not more.** A dozen suites bind real TCP sockets on localhost and start
   competing for ports above that.
+
+### What the suites deliberately do not cover
+
+There are no widget tests. Every suite links `nestdrive_core`, `nestdrive_handlers` or
+below, none of which pulls in `Qt6::Widgets` — which is what lets them run on a
+headless runner with no Gui plugins deployed. Adding a `QApplication` to one suite
+would mean deploying those plugins for all of them.
+
+So the rules behind the UI live outside it and are tested there: `SettingsDraft` and
+`validateSettings()` rather than `SettingsDialog`, `chooseTls()` rather than
+`onToggleServer()`, `diagnoseRemoteAccess()` rather than the three dialogs that
+display it. What is left untested is the arrangement of the widgets, and
+[docs/MANUAL-TESTS.md](docs/MANUAL-TESTS.md) is the checklist for that.
 
 ### Building a package yourself
 

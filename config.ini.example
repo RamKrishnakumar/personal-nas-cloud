@@ -1,16 +1,35 @@
 ; NestDrive configuration
 ;
-; Copy this file to config.ini and fill in your own values:
-;     cp config.ini.example config.ini
+; YOU DO NOT NEED THIS FILE. Everything in it is in the application's Settings
+; dialog, with the current status of each setting shown beside it and the mistakes
+; that used to be possible here caught before they are saved. This file is a
+; reference for what the keys mean, and a way to back up or copy a setup.
 ;
 ; config.ini is gitignored — it holds credentials and must never be committed.
 ;
-; The application looks for config.ini next to the executable first (the build
-; folder during development), then in the current working directory. If neither
-; exists, it writes one with these defaults on first launch.
+; ── Where it lives ───────────────────────────────────────────────────────────
 ;
-; Key names must match exactly. Comments are lost if the application rewrites
-; the file, which it only does when config.ini is missing entirely.
+; From v0.7, in a per-user directory rather than beside the executable:
+;
+;   Windows   %APPDATA%\NestDrive\config.ini
+;   macOS     ~/Library/Application Support/NestDrive/config.ini
+;   Linux     ~/.local/share/NestDrive/config.ini
+;
+; The Settings dialog shows the exact path under Advanced. Beside the executable
+; does not work on an installed build: that is Program Files on Windows, which a
+; standard account cannot write, signed payload inside a macOS .app bundle, and a
+; read-only mount inside an AppImage. A file in either old location — beside the
+; executable, or in the working directory — is imported once, automatically, the
+; first time the new one is absent.
+;
+; Relative paths in this file (cert.pem, tailscale-cert.pem) resolve to that same
+; directory, unless a file of that name already sits beside the executable, which
+; is how a development build keeps using the pair scripts/gen-cert.sh makes.
+;
+; ── Editing it by hand ───────────────────────────────────────────────────────
+;
+; Close NestDrive first. It rewrites the file when the Settings dialog is saved,
+; and comments are lost when it does.
 
 [Server]
 
@@ -18,28 +37,38 @@
 port=9090
 
 ; Root directory exposed to browsers. Use forward slashes on every platform.
-; Windows: E:/    Linux: /mnt/storage    macOS: /Volumes/Storage
+; Windows: E:/    Linux: /mnt/storage    macOS: /Users/you/Pictures
 ;
-; There is no need to edit this by hand any more — use the "Storage folder…"
-; button in the application, which writes the choice back here.
+; Set it with Storage folder in the application, or in Settings → Storage, either of
+; which writes the choice back here. The default below is E:/ only where E:/ exists;
+; elsewhere it is your home directory.
 nasRoot=E:/
 
-; Forces HTTPS using YOUR OWN certificate at certPath/keyPath below.
+; Serves HTTPS using YOUR OWN certificate at certPath/keyPath below.
 ;
-; Leaving this false does NOT mean plain HTTP. When Tailscale is in use, NestDrive
-; obtains a browser-trusted certificate for the .ts.net name by itself and serves
-; HTTPS without being asked — see tailscaleCertPath in the [Remote] section. That
-; needs no setting here, because there is no trade-off to make: the certificate is
-; real and the alternative is plaintext.
+; Leave it false unless you are supplying a certificate yourself. It does NOT mean
+; plain HTTP: on the Tailscale method NestDrive obtains a browser-trusted
+; certificate for the .ts.net name by itself and serves HTTPS without being asked.
 ;
-; Set this to true only when you are supplying the certificate, which is the case
-; for a public IP with a Let's Encrypt certificate from win-acme or similar. On that
-; path a certificate that will not load is a hard error and the server refuses to
-; start, because you asked for encryption and should not silently be given none.
+; Set it true only for the public-link method with a certificate you obtained — a
+; real public IP and Let's Encrypt through win-acme or certbot. On that path a
+; certificate that will not load is a hard error and the server refuses to start,
+; because you asked for encryption and should not silently be given none.
+;
+; It is deliberately IGNORED on the Tailscale method, which is a change in v0.7.
+; Before that, setting it true there pinned the server to certPath below — whose
+; default file a packaged install does not ship — so the setting named "use HTTPS"
+; was the one that stopped the server starting. And where the file did exist it was
+; a certificate for your public hostname, which cannot cover a .ts.net name, so
+; every browser refused it.
 useHttps=false
 
-; Certificate and private key paths. A relative path resolves against the folder
-; containing the executable, not the current working directory.
+; Your own certificate and private key. NestDrive only ever reads these: the tool
+; that issued them renews them on its own schedule, which keeps working while
+; NestDrive is closed. It warns when one is for the wrong name or close to expiry.
+;
+; A relative path resolves to the per-user directory described at the top of this
+; file, or to a file of that name beside the executable if one is already there.
 ;
 ; The certificate file may hold a chain: the server's own certificate first, then
 ; any intermediates. A real certificate authority always sends one, and leaving
@@ -49,8 +78,10 @@ useHttps=false
 ; The key may be EC or RSA, in SEC1 or PKCS#8 form, and must not have a
 ; passphrase — nothing can prompt for one at startup.
 ;
-; These are also where Tailscale writes to when [Remote] below is enabled, in
-; which case they are managed for you and should not be edited.
+; NOT where Tailscale writes. That pair is tailscaleCertPath/tailscaleKeyPath in
+; [Remote] below, and the Settings dialog refuses to let the two be the same file:
+; NestDrive rewrites the managed pair on every renewal, which would destroy a
+; certificate of yours weeks later, unattended.
 certPath=cert.pem
 keyPath=key.pem
 
@@ -114,33 +145,38 @@ connectionType=unknown
 upnpPortForward=false
 
 ; When true, and Tailscale is installed and signed in, NestDrive obtains a
-; browser-trusted certificate for this machine's MagicDNS name and renews it
-; before it expires. certPath and keyPath above are then written for you.
+; browser-trusted certificate for this machine's MagicDNS name and renews it before
+; it expires, keeping it in its own pair of files below.
 ;
-; Only applies to the tailscale method. On the public method the certificate is
-; yours — obtained with win-acme or similar, and renewed by that tool's own
-; scheduled task, which keeps working while NestDrive is closed. NestDrive only
-; reads it and warns when it is wrong or expiring.
+; Turning it off does not switch remote access off — Tailscale encrypts the traffic
+; between the two devices whatever this says, so the library stays reachable over
+; plain HTTP, just without a padlock in the browser.
 ;
 ; Costs nothing when Tailscale is absent or signed out: the server keeps serving
 ; the LAN with whatever certificate is already there.
 useTailscaleCert=true
 
 ; Where the certificate Tailscale issues is kept. NestDrive owns these two files and
-; rewrites them when the certificate is renewed.
+; rewrites them whenever the certificate is renewed.
 ;
-; Separate from certPath/keyPath on purpose, and the separation is what lets HTTPS be
-; automatic. Those two may be a certificate you obtained yourself with win-acme,
-; which keeps its own renewal schedule; writing over them would undo that. With its
-; own pair of files there is nothing of yours to overwrite, so no permission is
-; needed and none is asked for.
+; You should not have to set these. They are separate from certPath/keyPath on
+; purpose, and that separation is the whole of what lets HTTPS be automatic: those
+; two may be a certificate you obtained yourself, which keeps its own renewal
+; schedule, and writing over them would undo it. With its own pair there is nothing
+; of yours to overwrite and no permission to ask for.
 ;
-; Relative paths resolve against the folder containing the executable.
+; A relative path resolves to the per-user directory described at the top of this
+; file. That is a v0.7 fix, not a detail: before it, these resolved beside the
+; executable, which on an installed Windows build is Program Files — so
+; `tailscale cert` was refused permission to write, and automatic HTTPS could never
+; work on the platform it was tested least on.
 tailscaleCertPath=tailscale-cert.pem
 tailscaleKeyPath=tailscale-key.pem
 
-; Path to the tailscale binary. Leave blank for the normal behaviour, which is to
-; look beside the executable and then on PATH.
+; Full path to the tailscale program. Leave blank for the normal behaviour, which is
+; to look beside the executable and then on PATH — right for every normal install.
+; Set it only if Tailscale is somewhere unusual. Settings → Tailscale shows what was
+; found, so there is no need to guess here.
 tailscalePath=
 
 ; How many days before expiry to renew, or to start warning about a certificate
@@ -163,11 +199,89 @@ certRenewDays=14
 ; authentication requests to No-IP every five minutes, and repeated failures can
 ; get an account blocked.
 
-; No-IP account username (email or login name)
+; Either your No-IP account login, or — better — a DDNS Key's username and
+; password. A key is generated per hostname group in the No-IP dashboard, is
+; separate from your account login, and keeps working when you change that login.
 username=
-
-; No-IP account password
 password=
 
-; No-IP hostname, for example nestdrive.ddns.net
+; The PUBLIC hostname: the address that is shared, served, and that the HTTPS
+; certificate has to cover. For example nestdrive.ddns.net.
+;
+; This must be a name a browser can open. In particular it must NOT be
+; all.ddnskey.com — see updateHostname below, which is where that goes.
 hostname=
+
+; What to name in the update request, when that is not the hostname above.
+;
+; Leave it empty for a No-IP account login: the hostname is then updated directly.
+;
+; Set it to the literal keyword all.ddnskey.com when the credentials above are a
+; DDNS Key. No-IP's own setup instructions give you that value, and it means "every
+; hostname this key covers" rather than being an address anyone can open. The two
+; fields are separate because for a key they are genuinely different values, and
+; one field for both meant following No-IP's instructions produced working DDNS
+; updates and a published link pointing at No-IP's domain.
+;
+; A group name also goes here, for the same reason.
+updateHostname=
+
+; ── Email notifications ──────────────────────────────────────────────────────
+;
+; NestDrive can email you the link to your library whenever it changes — when your
+; provider hands out a new address, for instance, or when you switch between remote
+; methods. Nothing is sent while sharing is limited to this network, because there
+; would be no link that works anywhere else.
+;
+; Everything here can be set in Settings → Notifications, which also has a button
+; that sends a test message and reports what the mail server said.
+[Email]
+
+; Off until asked for. Sending needs your own mail credentials below, so a default
+; of true could only ever produce failures.
+enabled=false
+
+; Where the link is sent. Usually your own address.
+recipient=
+
+; Your own outgoing mail server. There is no free service NestDrive could send
+; through on your behalf: a key built into a published application gets found and
+; used by other people within days. So this sends through a mailbox you already
+; have, and nothing is shared with anyone who was not already handling your email.
+;
+;   smtp.gmail.com            Google
+;   smtp-mail.outlook.com     Outlook and Hotmail
+smtpHost=
+
+; 587 with starttls, or 465 with tls. The two go together; the Settings dialog
+; offers the matching port when the encryption is changed.
+smtpPort=587
+
+; starttls, tls, or none.
+;
+;   starttls   connect in the clear, then upgrade. Port 587. What most providers
+;              document first today.
+;   tls        encrypted before the greeting. Port 465. Still widely offered.
+;   none       no encryption. For a mail relay on this same machine only.
+security=starttls
+
+; The mailbox to authenticate as, usually your own address.
+username=
+
+; For Google, Outlook and most other providers this is an APP PASSWORD, not the
+; password you sign in with: turn on two-step verification, then create an app
+; password for NestDrive. Your ordinary password will be refused.
+;
+; Never trimmed, unlike every other field here — an app password is generated
+; rather than chosen and may legitimately end in a space.
+password=
+
+; The address the mail claims to be from. Leave empty to send as the username,
+; which is right for an ordinary mailbox. It is a separate field because providers
+; that allow aliases refuse a From the authenticated account may not use.
+sender=
+
+; Written by NestDrive, not by you. The link and address last emailed, so that a
+; restart does not re-send a notification about a link that has not changed.
+lastAnnouncedUrl=
+lastAnnouncedAddress=

@@ -599,3 +599,211 @@ machine disagree, neither is automatically right.** Three times here the develop
 machine was wrong (b, e and f); twice CI was testing something the author never
 intended to assert (c and d).
 
+
+---
+
+## 9. What the first real installs found
+
+The three-platform run in §8 proved the packages assembled and ran. Installing them
+on a Windows and a macOS machine found four more defects, and the pattern this time
+is different: **not one of them could have been caught by any check in either
+workflow.** All four are about the environment an *installed* build runs in, which is
+the one thing CI never exercises — CI builds, installs into a scratch prefix it owns,
+and runs the binary as the user that built it.
+
+### a. The settings file was in a directory nobody could write
+
+`AppConfig` read and wrote `config.ini` beside the executable. On the installed
+Windows build that is `C:\Program Files\NestDrive`, which a standard account cannot
+write, so:
+
+- the starter file was never created — the real install had **no `config.ini` at
+  all**, which is how this was confirmed;
+- every `save()` failed, and nothing looked at the return value, so a setting changed
+  in the window was forgotten at the next launch with no error anywhere;
+- there was consequently no file to hand-edit either, which was the only documented
+  way to change most settings.
+
+A macOS `.app` bundle is signed payload and a Linux AppImage mount is read-only, so
+the same code was wrong on all three for three different reasons. It now lives beside
+the database in the per-user data directory, with a one-time import from either old
+location. See `tests/tst_appconfig.cpp`.
+
+### b. Automatic HTTPS could never have worked on Windows
+
+The same bug one layer down, and the more serious half. `Remote/tailscaleCertPath`
+defaults to the *relative* `tailscale-cert.pem`, and `core::resolveTlsPath()` resolved
+relative paths against the executable's directory. So on the installed build
+`tailscale cert` was asked to write into Program Files and refused for lack of
+permission — on a machine where Tailscale was installed, signed in, and the tailnet
+had HTTPS certificates enabled. The server went on serving plain `http://` over its
+`.ts.net` name with the reason visible nowhere.
+
+Relative TLS paths now fall back to the per-user directory when nothing of that name
+sits beside the executable. Verified by running the new build on the reporting
+machine, which produced a real certificate for its own MagicDNS name in
+`%APPDATA%\NestDrive\` — the first time that write had ever succeeded there.
+
+### c. `useHttps=true` stopped the server starting
+
+Reported as "my app should serve https instead of http", and the setting that looks
+like it does that made things worse. `MainWindow::onToggleServer()` read `useHttps`
+first and, when true, used `Server/certPath` — default `cert.pem`, which a release
+deliberately does not ship. The server refused to start, naming a file the owner had
+never been told to create. Where the file did exist it was a certificate for a public
+hostname, which cannot cover a `.ts.net` name, so every browser refused it.
+
+Now in `core::chooseTls()`, pure, with every combination in
+`tests/tst_tlsselection.cpp`. Worth noting what moved the needle: the fix was not
+clever, it was *reachable*. The decision had been four lines inside a GUI slot, where
+no test could see it, for two releases.
+
+### d. The installer could not replace a running NestDrive
+
+```
+Error opening file for writing:
+C:\Program Files\NestDrive\MyNAS.exe
+```
+
+Windows will not overwrite a running executable, and NestDrive is a program that is
+routinely running when its own upgrade starts: closing the window leaves it in the
+notification area. `CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL` does not help — the
+old uninstaller's `Delete` of a locked file fails *silently*, so the install proceeds
+and hits the same lock a moment later with a message that explains none of this.
+
+`CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS` now detects it with `taskkill`'s exit code,
+asks, and force-closes. `taskkill` rather than the `nsProcess` plugin because every
+packaging step added here that needed something installed on the runner has broken a
+release.
+
+### What this says about the checks
+
+§8's lesson was that a check which can give different answers on two machines must be
+told which to expect. This round's is narrower and more awkward:
+
+> Three of these four are the same bug — code that assumed its own directory was
+> writable — and no amount of testing *as the user who built it* could have found any
+> of them.
+
+The gap is not a missing assertion, it is a missing environment. A check with real
+teeth would install the package as an unprivileged user on a machine that did not
+build it, start the application, change a setting, restart it, and assert the setting
+survived. That is a different shape of job from anything in these workflows and is
+not being added on the strength of one release; it is written down here so that the
+next time this class of bug appears, the second instance is recognised as a class
+rather than debugged as a novelty.
+
+### e. The build failed in the IDE and nowhere else
+
+Not an install bug, but it belongs with them, because the reason nothing caught it is
+the same shape.
+
+```
+[ 83%] Generating the Windows application icon from packaging/nestdrive.svg
+jom: ...\CMakeFiles\MyNAS.dir\build.make [nestdrive.ico] Error 2
+```
+
+`nestdrive_mkicon` is the only build step in the project that *runs* a freshly-built
+Qt application, so on Windows it needs `Qt6Core.dll` and `Qt6Gui.dll` resolvable by
+the loader before `main()`. Everything else Qt-related in the build — `moc`, `uic`,
+`rcc` — is invoked by absolute path, so nothing else requires Qt's `bin` directory on
+`PATH`, and **Qt Creator's build step does not put it there.**
+
+The failure reports nothing useful by construction: the process never starts, and a
+loader error is not something the program can print. `jom` turns that into `Error 2`
+on a line that scrolls away under a parallel build, which is why the first report of
+it was a log tail showing only successful links.
+
+Fixed by wrapping the command in `cmake -E env` with Qt's `bin` **prepended** to
+`PATH` — prepended rather than replacing it, because a MinGW toolchain also needs
+`libgcc`, `libstdc++` and `libwinpthread` from the compiler's own `bin`, and
+replacing `PATH` outright would trade this failure for that one.
+
+Why neither CI nor local verification could see it:
+
+| Where | Qt on `PATH`? | Result |
+|---|---|---|
+| `.github/workflows/ci.yml` | yes — `install-qt-action` puts it there | passes |
+| A developer shell | yes — you add it to run `ctest` at all | passes |
+| Qt Creator's build step | **no** | fails at 83% |
+
+So the project had a build configuration that every check passed and the IDE could
+not complete, and the only environment that exercised the broken path was the one
+nobody automated. Verified by rebuilding the Qt Creator configuration — MSVC Debug,
+NMake Makefiles JOM — with Qt deliberately removed from `PATH`, and separately
+confirming the Ninja Release builds on both toolchains still work.
+
+The lesson is §8's, turned around. There it was: a check that can give different
+answers on two machines must be told which to expect. Here it is the complement:
+
+> A check that only ever runs in one environment is a statement about that
+> environment. `PATH` is an input to this build, and it was never varied.
+
+### f. A crash with no stack, and how it was actually found
+
+Reported as "I switched the method from Tailscale to Public link and the application
+crashed", with a Qt Creator log whose last line was an ordinary status message. Worth
+recording for the method rather than the bug, because three of the four obvious moves
+were dead ends.
+
+**What did not work.** Reading the async code found nothing: every `connect()` in
+`UpnpClient`, `ConnectionCheck` and `DdnsUpdater` correctly passes a context object,
+so none of them can outlive its receiver. Running the same binary from a shell did not
+crash. Driving the method selector from a timer — 120 switches, then 16 slower cycles
+that let every network round trip complete — did not crash. A `gdb` run produced no
+stack, because MinGW's Qt has no debug libraries and the fault was in `Qt6Cored.dll`.
+
+**What worked** was asking the operating system. Windows records real crashes whether
+or not anything was attached:
+
+```
+Faulting application name: MyNAS.exe
+Faulting module name:      Qt6Cored.dll
+Exception code:            0xc0000005
+Fault offset:              0x0000000000350426
+```
+
+Two crashes, the same fault bucket, so one site. Qt ships `Qt6Cored.pdb` beside the
+DLL, and MSVC ships `llvm-symbolizer`, so the offset resolves without a debugger —
+adding the x64 preferred base to the reported offset:
+
+```
+llvm-symbolizer --obj=Qt6Cored.dll 0x180350426
+  doActivate<0>(QObject*, int, void**)
+  qtbase/src/corelib/kernel/qobject.cpp:4155
+```
+
+That is Qt's signal-delivery loop. An access violation inside it means an object was
+destroyed while one of its signals was still being delivered: the stack unwinds into a
+connection list that has been freed.
+
+It also explains why none of the reproduction attempts worked. The timer-driven
+switches all ran from a clean stack, which is the one condition under which the bug
+cannot happen.
+
+**The fix is structural rather than a patch to one path.**
+`MainWindow::setUpRemoteAccess()` destroyed four objects, two with signals connected to
+the window and outstanding network work, and it was reachable from a combo box signal,
+from the Settings dialog closing, and from anything in between that pumps events — a
+blocking `tailscale cert`, a modal message box. Auditing every path for ever is not a
+plan. The rebuild is now deferred onto a clean stack through the event loop, so there
+is no emission in progress to corrupt and the question stops needing an answer. The
+two network objects are additionally disconnected and handed to `deleteLater()`,
+because destroying a `QNetworkAccessManager` under an in-flight reply is its own
+documented hazard.
+
+Three more re-entrancy defects were found by reading once the shape was known:
+`ConnectionCheck::conclude()` could emit `finished` twice, since three different
+`UpnpClient` signals reach it; the `certificateRenewed` handler called
+`refreshRemoteStatus()`, re-entering `checkNow()` on the renewer that was emitting;
+and the Remote access dialog's Re-check called its own function recursively, leaving
+one nested event loop and one live dialog per press.
+
+> The generalisable part: **a crash inside `QMetaObject::activate` is never about the
+> `connect()` you are looking at.** It is about what gets destroyed while a signal is
+> in flight, and the fix belongs at the destruction site, not the connection site.
+
+And the tooling note, which cost the most time here: when a Windows crash cannot be
+reproduced under a debugger, the Application event log plus the shipped `.pdb` and
+`llvm-symbolizer` will name the function anyway. That is five minutes of work and it
+should have been the first move, not the fifth.
