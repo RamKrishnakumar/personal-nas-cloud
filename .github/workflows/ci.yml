@@ -186,6 +186,20 @@ jobs:
           ctest --test-dir build --output-on-failure --timeout 300 -j 2 \
             --output-junit "$PWD/test-results.xml"
 
+      # The same reasoning as the step below, for the other half of packaging: the
+      # installer script rather than the install tree.
+      #
+      # This exists because a broken NSIS escape did reach the production branch.
+      # CPack reports it as "Problem running NSIS command" and puts the reason in a
+      # log inside the build tree, so the only evidence went away with the runner —
+      # and reading CPackConfig.cmake shows the escape intact, because the damage
+      # happens when cpack reads that file back. See the note above
+      # CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS in CMakeLists.txt.
+      - name: Check the NSIS fragments survive CPack's round trip
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cmake -DCONFIG=build/CPackConfig.cmake -P scripts/check-nsis-escapes.cmake
+
       # Proves the packaging inputs exist on this platform before release.yml depends
       # on them. Without it, a broken install rule is discovered on the production
       # branch, which is the one place it must never be discovered.
