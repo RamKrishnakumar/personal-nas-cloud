@@ -23,6 +23,10 @@ private slots:
     void differingAddressesMeanCarrierNat();
     void ignoresSurroundingWhitespace();
 
+    void aPrivateRouterAddressMeansASecondRouterOfYourOwn();
+    void aPublicButDifferentRouterAddressStillMeansCarrierNat();
+    void everyPrivateRangeCountsAsASecondRouter();
+
     void reservedRangeMeansCarrierNatWithoutTheRouter();
     void squatSpaceIsUnknownWithoutTheRouter();
     void ordinaryAddressIsUnknownWithoutTheRouter();
@@ -62,6 +66,54 @@ void TestConnectionCheck::ignoresSurroundingWhitespace()
     QCOMPARE(core::classifyConnection(QStringLiteral(" 203.0.113.9 "),
                                       QStringLiteral("203.0.113.9\n")),
              core::ConnectionType::PublicIp);
+}
+
+void TestConnectionCheck::aPrivateRouterAddressMeansASecondRouterOfYourOwn()
+{
+    // The exact numbers from the network this was found on. The inner router's WAN
+    // side sits at 192.168.1.2 on the outer router's LAN, and the internet sees the
+    // outer router's address.
+    //
+    // This used to classify as CarrierNat, which is wrong twice over. It told the
+    // owner "there is no setting that changes it" about something two forwarding
+    // rules would fix, and — far worse, because it was silent — it stopped the DDNS
+    // updater on a connection whose visible address genuinely is theirs. The
+    // hostname went stale while they worked from the inner network, and the public
+    // link was broken when they went back to the outer one.
+    QCOMPARE(core::classifyConnection(QStringLiteral("192.168.1.2"),
+                                      QStringLiteral("117.247.30.50")),
+             core::ConnectionType::DoubleNat);
+}
+
+void TestConnectionCheck::aPublicButDifferentRouterAddressStillMeansCarrierNat()
+{
+    // The other half, and the reason the distinction is drawn on private space
+    // rather than on "the addresses differ". A provider's NAT hands out a carrier
+    // address or a public one; a router reporting a *public* address that is not the
+    // one the internet sees has something of the provider's in front of it, and no
+    // rule on any router can help.
+    QCOMPARE(core::classifyConnection(QStringLiteral("172.40.42.138"),
+                                      QStringLiteral("117.247.30.50")),
+             core::ConnectionType::CarrierNat);
+
+    // 100.64/10 on the router's own side: unambiguous carrier space.
+    QCOMPARE(core::classifyConnection(QStringLiteral("100.90.1.1"),
+                                      QStringLiteral("117.247.30.50")),
+             core::ConnectionType::CarrierNat);
+}
+
+void TestConnectionCheck::everyPrivateRangeCountsAsASecondRouter()
+{
+    // All three RFC 1918 blocks, because a second router may hand out any of them
+    // and 172.16/12 in particular is easy to get wrong — it is twelve bits, not
+    // sixteen, so 172.40.x above is outside it while 172.20.x below is inside.
+    for (const auto& routerWan : { QStringLiteral("192.168.0.1"),
+                                   QStringLiteral("10.0.0.1"),
+                                   QStringLiteral("172.20.5.1") }) {
+        QCOMPARE(core::classifyConnection(routerWan,
+                                          QStringLiteral("117.247.30.50")),
+                 core::ConnectionType::DoubleNat);
+    }
 }
 
 void TestConnectionCheck::reservedRangeMeansCarrierNatWithoutTheRouter()
@@ -120,6 +172,7 @@ void TestConnectionCheck::roundTripsThroughConfiguration_data()
     QTest::newRow("unknown")    << int(core::ConnectionType::Unknown);
     QTest::newRow("public")     << int(core::ConnectionType::PublicIp);
     QTest::newRow("carrierNat") << int(core::ConnectionType::CarrierNat);
+    QTest::newRow("doubleNat")  << int(core::ConnectionType::DoubleNat);
 }
 
 void TestConnectionCheck::roundTripsThroughConfiguration()
@@ -152,9 +205,16 @@ void TestConnectionCheck::everyTypeHasADescription()
 {
     for (const auto type : { core::ConnectionType::Unknown,
                              core::ConnectionType::PublicIp,
-                             core::ConnectionType::CarrierNat }) {
+                             core::ConnectionType::CarrierNat,
+                             core::ConnectionType::DoubleNat }) {
         QVERIFY(!core::describeConnectionType(type).isEmpty());
     }
+
+    // And each description is distinct. "Behind the provider's NAT" and "behind a
+    // second router" are the two the owner has to act on differently, so showing the
+    // same words for both would undo the point of separating them.
+    QVERIFY(core::describeConnectionType(core::ConnectionType::DoubleNat)
+            != core::describeConnectionType(core::ConnectionType::CarrierNat));
 }
 
 QTEST_MAIN(TestConnectionCheck)

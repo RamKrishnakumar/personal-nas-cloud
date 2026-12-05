@@ -89,8 +89,38 @@ that can address your router. NestDrive says so when it detects this.
 To check by hand: open your router's admin page and find its **WAN address**, then
 compare it with what [whatismyip.com](https://whatismyip.com) reports.
 
-- **Same number** → a public link can work.
-- **Different numbers** → your provider operates a NAT in between. Use Tailscale.
+- **Same number** → a public link can work. Carry on to §4.2.
+- **A private number** — one starting `192.168.`, `10.` or `172.16`–`172.31` →
+  another router of **yours** is in front of this one. See §4.5; a public link is
+  still possible, with more setup.
+- **Different, and not private** → your provider operates a NAT in between, and no
+  setting on any router can change it. Use Tailscale.
+
+NestDrive makes this same comparison itself and reports the answer. Where your
+router refuses to say — many have UPnP switched off, which is how NestDrive asks —
+it says the result is unconfirmed rather than guessing, and you can settle it in
+**Settings → Public link → This connection**.
+
+### 4.5 If you have two routers
+
+A second router plugged into the first — a range extender in router mode, or a mesh
+unit, or an older router reused as a Wi-Fi point — creates a second, separate
+network. Devices on the inner network get addresses like `192.168.0.x` while the
+outer one hands out `192.168.1.x`.
+
+A public link then has to cross **both** routers, so it needs a forwarding rule on
+each: the outer router forwards to the inner router's address, and the inner router
+forwards to this computer.
+
+**The better answer is usually to remove the second network entirely.** Put the inner
+router into **access-point** or **bridge** mode: switch off its DHCP server and run
+the cable from the outer router into one of its **LAN** ports rather than its
+internet/WAN port. Then there is one network, one address for this computer, one
+forwarding rule, and moving between the two Wi-Fi points changes nothing.
+
+Either way, your dynamic DNS hostname keeps working: the address the internet sees
+is your household's regardless of which of your routers you are connected to, so
+NestDrive carries on keeping the hostname pointed at it.
 
 ### 4.2 Forward a port on your router
 
@@ -270,6 +300,18 @@ account. See §3.
 
 Your provider does not give your home its own address, so a public link cannot work.
 Use Tailscale. See §4.1.
+
+### "Behind a second router"
+
+A router of your own is in front of this one. A public link needs a forwarding rule
+on both, or the inner router switched to access-point mode. See §4.5. Your hostname
+keeps updating either way.
+
+### I moved the computer between my two Wi-Fi points and the link changed
+
+Expected: the two routers hand out addresses on different networks, so this computer
+has a different address on each, and a forwarding rule naming one of them does not
+apply on the other. §4.5 explains how to end up with a single network instead.
 
 ### No email arrives
 

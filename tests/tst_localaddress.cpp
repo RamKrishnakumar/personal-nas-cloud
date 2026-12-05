@@ -40,6 +40,13 @@ private slots:
 
     void returnsSomethingUsableOrNothing();
     void agreesWithAnInterfaceThisMachineActuallyHas();
+
+    void trustsTheGatewayAndRefusesABystander();
+    void trustsAnyoneWhenTheGatewayIsUnknown();
+    void readsTheLinuxRoutingTableInTheRightByteOrder();
+    void prefersTheLowestMetricDefaultRoute();
+    void findsNoGatewayInATableWithoutADefaultRoute();
+    void theGatewayIsOnThisMachinesOwnNetwork();
 };
 
 void TestLocalAddress::rejectsLoopbackAndLinkLocal()
@@ -164,6 +171,141 @@ void TestLocalAddress::agreesWithAnInterfaceThisMachineActuallyHas()
 
     QVERIFY2(found, qPrintable(QStringLiteral("%1 is not on any interface")
                                    .arg(address)));
+}
+
+// ── The default gateway ─────────────────────────────────────────────────────
+//
+// Added because UPnP discovery believed the wrong router. Discovery is a multicast
+// question and any device may answer it; on a network with a second router behind
+// the first, the inner one answers whenever the outer has UPnP switched off, which
+// is a common default. Its WAN address then classified the whole connection, and a
+// working public link was reported as impossible while the DDNS updater was switched
+// off — on a connection where publishing was correct.
+//
+// The two cases are identical on the wire. The same device gives the same answer
+// whether it is upstream of this machine or merely beside it, so the address it
+// answered *from* is the only thing that separates them.
+
+void TestLocalAddress::trustsTheGatewayAndRefusesABystander()
+{
+    // The real numbers. 192.168.1.1 is the gateway; 192.168.1.2 is the second
+    // router's WAN side, sitting on the same network and answering for a device that
+    // is not in this machine's path at all.
+    QVERIFY(core::isGatewayAnswerTrustworthy(QStringLiteral("192.168.1.1"),
+                                             QStringLiteral("192.168.1.1")));
+
+    QVERIFY(!core::isGatewayAnswerTrustworthy(QStringLiteral("192.168.1.2"),
+                                              QStringLiteral("192.168.1.1")));
+
+    // An IPv4-mapped form of the same address. Compared as addresses rather than as
+    // strings, so this matches — string equality would reject the gateway's own
+    // answer on a dual-stack socket.
+    QVERIFY(core::isGatewayAnswerTrustworthy(QStringLiteral("::ffff:192.168.1.1"),
+                                             QStringLiteral("192.168.1.1")));
+}
+
+void TestLocalAddress::trustsAnyoneWhenTheGatewayIsUnknown()
+{
+    // Deliberate, and the safer of the two mistakes on offer. There is no portable
+    // way to read the routing table — macOS has no implementation here — and a
+    // filter that rejected every answer because it could not determine the gateway
+    // would replace a wrong diagnosis with none at all.
+    QVERIFY(core::isGatewayAnswerTrustworthy(QStringLiteral("192.168.1.2"),
+                                             QString()));
+    QVERIFY(core::isGatewayAnswerTrustworthy(QStringLiteral("10.0.0.7"),
+                                             QStringLiteral("   ")));
+
+    // A responder with no address is still refused when a gateway is known: that is
+    // a malformed datagram rather than an unknown gateway.
+    QVERIFY(!core::isGatewayAnswerTrustworthy(QString(),
+                                              QStringLiteral("192.168.1.1")));
+}
+
+void TestLocalAddress::readsTheLinuxRoutingTableInTheRightByteOrder()
+{
+    // The byte order is the whole reason this is a tested function rather than four
+    // inline lines. /proc/net/route stores addresses little-endian, so 0101A8C0 is
+    // 192.168.1.1 — and reading it the other way round yields 192.168.1.1 reversed
+    // to 1.1.168.192, which is a perfectly plausible-looking address that is simply
+    // wrong, and would silently reject every UPnP answer on the network.
+    const QByteArray table =
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n"
+        "wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\n"
+        "wlan0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\n";
+
+    QCOMPARE(core::gatewayFromProcNetRoute(table),
+             QStringLiteral("192.168.1.1"));
+}
+
+void TestLocalAddress::prefersTheLowestMetricDefaultRoute()
+{
+    // A laptop with Wi-Fi and Ethernet both up has two default routes, and only one
+    // of them is in use. Taking the first row would pick whichever the kernel
+    // happened to list first.
+    const QByteArray table =
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n"
+        "wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\n"
+        "eth0\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\n";
+
+    // eth0, metric 100, gateway 192.168.0.1.
+    QCOMPARE(core::gatewayFromProcNetRoute(table),
+             QStringLiteral("192.168.0.1"));
+}
+
+void TestLocalAddress::findsNoGatewayInATableWithoutADefaultRoute()
+{
+    // A machine with a LAN and no uplink, which is a real NAS configuration. Empty
+    // is the honest answer, and it reads as "do not filter".
+    const QByteArray table =
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n"
+        "wlan0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\n";
+
+    QVERIFY(core::gatewayFromProcNetRoute(table).isEmpty());
+
+    // Header only, and nothing at all.
+    QVERIFY(core::gatewayFromProcNetRoute(
+                QByteArrayLiteral("Iface\tDestination\tGateway\n")).isEmpty());
+    QVERIFY(core::gatewayFromProcNetRoute(QByteArray()).isEmpty());
+}
+
+void TestLocalAddress::theGatewayIsOnThisMachinesOwnNetwork()
+{
+    // Run against the real routing table, and necessarily loose about what it finds:
+    // this has to pass on a CI runner with no gateway at all, and on macOS where
+    // there is deliberately no implementation.
+    //
+    // What it does pin down is the relationship that makes the filter work. A
+    // gateway on a different network from every address this machine holds could
+    // never be the source of a UPnP answer, so it would reject everything — the one
+    // failure mode of this change that would be invisible, because its symptom is
+    // the absence of a diagnosis rather than a wrong one.
+    const QString gateway = core::defaultGatewayAddress();
+
+    if (gateway.isEmpty())
+        QSKIP("no default gateway on this machine, or no implementation here");
+
+    const QHostAddress router(gateway);
+    QVERIFY2(!router.isNull(), qPrintable(gateway));
+    QCOMPARE(router.protocol(), QAbstractSocket::IPv4Protocol);
+
+    bool sharesANetwork = false;
+
+    for (const QNetworkInterface& adapter : QNetworkInterface::allInterfaces()) {
+        for (const QNetworkAddressEntry& entry : adapter.addressEntries()) {
+            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol)
+                continue;
+
+            if (entry.prefixLength() <= 0)
+                continue;
+
+            if (router.isInSubnet(entry.ip(), entry.prefixLength()))
+                sharesANetwork = true;
+        }
+    }
+
+    QVERIFY2(sharesANetwork,
+             qPrintable(QStringLiteral("%1 is on none of this machine's networks")
+                            .arg(gateway)));
 }
 
 QTEST_MAIN(TestLocalAddress)

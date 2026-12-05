@@ -61,8 +61,23 @@ RemoteMethod resolveRemoteMethod(RemoteMethod   configured,
     // and the address was not in a range that settles it, and choosing the public
     // path on that basis produces a link that times out with no explanation — worse
     // than a link that asks for an app to be installed.
-    const bool publicPossible =
+    const bool publicConfirmed =
         connection == ConnectionType::PublicIp && hasPublicHostname;
+
+    // Wider than publicConfirmed, and only for an explicit choice.
+    //
+    // Behind a second router of the owner's own a public link is possible — it needs
+    // a forwarding rule on both routers, or the inner one in access-point mode — so
+    // somebody who asked for it may well have done that work. Overriding them would
+    // be deciding on the strength of something they know better than this function
+    // does. Auto keeps away from it, because arranging two routers is not something
+    // to assume.
+    //
+    // CarrierNat stays excluded from both: there is no rule on any router that can
+    // help, so there is nothing to honour.
+    const bool publicWorthHonouring =
+        publicConfirmed
+        || (connection == ConnectionType::DoubleNat && hasPublicHostname);
 
     switch (configured) {
     case RemoteMethod::LanOnly:
@@ -73,7 +88,7 @@ RemoteMethod resolveRemoteMethod(RemoteMethod   configured,
         // where possible, but a rule on a router behind the provider's NAT has
         // nothing on the internet able to match it, so there is nothing to honour —
         // fall back rather than pretend.
-        if (publicPossible)
+        if (publicWorthHonouring)
             return RemoteMethod::Public;
 
         return tailscaleOnline ? RemoteMethod::Tailscale : RemoteMethod::LanOnly;
@@ -88,7 +103,7 @@ RemoteMethod resolveRemoteMethod(RemoteMethod   configured,
     // Public first: it is the only one of the two that lets somebody open the link
     // without installing anything, which is worth more than the convenience of not
     // configuring a router.
-    if (publicPossible)
+    if (publicConfirmed)
         return RemoteMethod::Public;
 
     if (tailscaleOnline)

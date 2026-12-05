@@ -150,6 +150,29 @@ public:
      */
     void setDiscoveryEndpoint(const QHostAddress& address, quint16 port);
 
+    /**
+     * @brief Only believe answers from @p gateway.
+     *
+     * Discovery is a multicast question and any device on the network may answer it.
+     * That is a problem on a network with two routers, which is an ordinary mesh or
+     * range-extender arrangement: when the outer router has UPnP switched off — a
+     * common default — the inner one answers, reports *its* WAN address, and the
+     * connection gets classified from a device that is not in the path at all.
+     *
+     * On the network this was found on the consequence was a working public link
+     * reported as impossible and the DDNS updater switched off, because the inner
+     * router's WAN address differs from the address the internet sees.
+     *
+     * The two cases are indistinguishable on the wire — the same device gives the
+     * same answer whether it is upstream of this machine or beside it — so the only
+     * thing that separates them is the address the answer came *from*.
+     *
+     * Empty, which is the default, accepts any responder. That is what keeps tests
+     * and unusual setups working, and it is also what core::defaultGatewayAddress()
+     * returns on a platform where it cannot tell.
+     */
+    void setExpectedGateway(const QHostAddress& gateway);
+
     /** The service found by discovery, or an invalid one. */
     UpnpService service() const { return m_service; }
     bool        isAvailable() const { return m_service.isValid(); }
@@ -209,6 +232,9 @@ private:
 
     QHostAddress m_discoveryAddress;
     quint16      m_discoveryPort = 1900;
+
+    /// Null accepts any responder. See setExpectedGateway().
+    QHostAddress m_expectedGateway;
 };
 
 } // namespace core

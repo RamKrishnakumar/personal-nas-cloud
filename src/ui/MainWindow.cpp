@@ -550,11 +550,29 @@ void MainWindow::startDdnsIfUseful()
         // provider's, shared with other subscribers. Publishing it would point this
         // household's hostname at somebody else's connection — so this is not a
         // wasted update, it is a wrong one.
+        //
+        // CarrierNat only, and the narrowness is the fix. DoubleNat used to land
+        // here too, which stopped the updater on a connection where publishing was
+        // both needed and correct: behind a second router of the owner's own the
+        // visible address is still theirs. The hostname then went stale while they
+        // worked from the inner network, and the public link was broken when they
+        // returned to the outer one — a failure with no visible connection to its
+        // cause. See core::ConnectionType::DoubleNat.
         qWarning() << "[DDNS] ⚠️ Not publishing: this connection is behind the "
                       "provider's NAT, so the visible address is not this "
                       "household's. See docs/REMOTE-ACCESS.md.";
         m_ddnsUpdater->stop();
         return;
+    }
+
+    if (m_connection == core::ConnectionType::DoubleNat) {
+        // Published, and said out loud, because the two halves pull in different
+        // directions here and somebody reading the log needs both: the address is
+        // worth publishing, and the link still will not open until the outer router
+        // forwards the port as well.
+        qInfo() << "[DDNS] Publishing: the visible address is this household's own, "
+                   "even though a second router sits in front of this one. A public "
+                   "link also needs a forwarding rule on that outer router.";
     }
 
     // Two names, because for a No-IP DDNS Key they are different values: the update

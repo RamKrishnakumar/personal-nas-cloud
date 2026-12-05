@@ -22,6 +22,9 @@ private slots:
     void automaticNeedsAHostnameForThePublicLink();
     void automaticEndsAtLanOnlyWithNothingAvailable();
 
+    void automaticWillNotGuessPublicBehindASecondRouter();
+    void explicitPublicIsHonouredBehindASecondRouter();
+
     void explicitPublicIsHonouredWhenPossible();
     void explicitPublicFallsBackWhenImpossible();
     void explicitPublicFallsToLanWhenTailscaleIsAlsoUnavailable();
@@ -91,6 +94,43 @@ void TestRemoteMethod::automaticEndsAtLanOnlyWithNothingAvailable()
                                        false,
                                        false),
              core::RemoteMethod::LanOnly);
+}
+
+void TestRemoteMethod::automaticWillNotGuessPublicBehindASecondRouter()
+{
+    // A public link is possible behind a second router, but only with a forwarding
+    // rule on both of them — so it is not something to arrange on the owner's behalf
+    // without being asked. Automatic takes the path that needs no router work.
+    QCOMPARE(core::resolveRemoteMethod(core::RemoteMethod::Auto,
+                                       core::ConnectionType::DoubleNat,
+                                       true,
+                                       true),
+             core::RemoteMethod::Tailscale);
+}
+
+void TestRemoteMethod::explicitPublicIsHonouredBehindASecondRouter()
+{
+    // And the asymmetry with the test above is the point.
+    //
+    // Behind a second router of the owner's own, a public link can be made to work:
+    // two forwarding rules, or the inner router in access-point mode. Somebody who
+    // chose this explicitly may well have done exactly that, and overriding them
+    // would be deciding against something they know better than this function can.
+    //
+    // The contrast is with CarrierNat below, where the fallback is right because no
+    // rule on any router can help.
+    QCOMPARE(core::resolveRemoteMethod(core::RemoteMethod::Public,
+                                       core::ConnectionType::DoubleNat,
+                                       true,
+                                       true),
+             core::RemoteMethod::Public);
+
+    // Still needs a hostname, like every other public link.
+    QCOMPARE(core::resolveRemoteMethod(core::RemoteMethod::Public,
+                                       core::ConnectionType::DoubleNat,
+                                       true,
+                                       false),
+             core::RemoteMethod::Tailscale);
 }
 
 void TestRemoteMethod::explicitPublicIsHonouredWhenPossible()

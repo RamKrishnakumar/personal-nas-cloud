@@ -1,5 +1,7 @@
 #include "core/Net/Upnp.h"
 
+#include "core/Net/LocalAddress.h"
+
 #include <QDebug>
 #include <QHash>
 #include <QNetworkAccessManager>
@@ -183,6 +185,11 @@ void UpnpClient::setDiscoveryEndpoint(const QHostAddress& address, quint16 port)
     m_discoveryPort    = port;
 }
 
+void UpnpClient::setExpectedGateway(const QHostAddress& gateway)
+{
+    m_expectedGateway = gateway;
+}
+
 void UpnpClient::fail(const QString& reason)
 {
     m_lastError = reason;
@@ -207,8 +214,24 @@ void UpnpClient::discover()
     // describe the same router.
     connect(m_ssdp.get(), &QUdpSocket::readyRead, this, [this]() {
         while (m_ssdp && m_ssdp->hasPendingDatagrams()) {
-            QByteArray datagram(int(m_ssdp->pendingDatagramSize()), Qt::Uninitialized);
-            m_ssdp->readDatagram(datagram.data(), datagram.size());
+            QByteArray   datagram(int(m_ssdp->pendingDatagramSize()), Qt::Uninitialized);
+            QHostAddress from;
+            quint16      fromPort = 0;
+
+            m_ssdp->readDatagram(datagram.data(), datagram.size(), &from, &fromPort);
+
+            // Who answered, before what they said. On a network with a second router
+            // behind the first, the inner one answers whenever the outer has UPnP
+            // switched off, and its answer is about a device that is not in this
+            // machine's path. See setExpectedGateway().
+            if (!isGatewayAnswerTrustworthy(from.toString(),
+                                            m_expectedGateway.toString())) {
+                qDebug().noquote()
+                    << "[UPnP] Ignoring an answer from" << from.toString()
+                    << "— the gateway for this machine is"
+                    << m_expectedGateway.toString();
+                continue;
+            }
 
             const QUrl location = upnp::parseSsdpLocation(datagram);
             if (!location.isValid())

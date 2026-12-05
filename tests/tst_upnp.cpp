@@ -63,6 +63,7 @@ private slots:
     // ── Discovery, driven live ────────────────────────────────────────────
     void survivesAGatewayThatAnswers();
     void reportsFailureWhenNothingAnswers();
+    void ignoresAnAnswerFromSomethingThatIsNotTheGateway();
 };
 
 namespace {
@@ -468,6 +469,66 @@ void TestUpnp::reportsFailureWhenNothingAnswers()
 
     // The reason is shown to the owner, so it has to say something.
     QVERIFY(!client.lastError().isEmpty());
+}
+
+void TestUpnp::ignoresAnAnswerFromSomethingThatIsNotTheGateway()
+{
+    // The second half of the two-router bug, and the half that is in this class.
+    //
+    // Discovery is a multicast question, so any device on the network may answer it.
+    // On the network this was found on, the outer router had UPnP switched off — a
+    // common default — and the *inner* router answered. It reported its own WAN
+    // address, which is private and has nothing to do with the internet edge, and
+    // that address then classified the whole connection: a working public link was
+    // reported as impossible and the DDNS updater was switched off.
+    //
+    // Nothing on the wire distinguishes the two cases. The same device gives the
+    // same answer whether it sits upstream of this machine or merely beside it, so
+    // the address it answered *from* is the only thing to go on.
+    //
+    // Here the responder is 127.0.0.1 while the gateway is declared as something
+    // else, so its answer must be discarded and discovery must end in failure rather
+    // than in a description fetched from a bystander.
+    QUdpSocket bystander;
+    QVERIFY(bystander.bind(QHostAddress::LocalHost, 0));
+
+    bool answered = false;
+
+    QObject::connect(&bystander, &QUdpSocket::readyRead, &bystander,
+                     [&bystander, &answered]() {
+        while (bystander.hasPendingDatagrams()) {
+            QHostAddress from;
+            quint16      fromPort = 0;
+
+            QByteArray datagram(int(bystander.pendingDatagramSize()),
+                                Qt::Uninitialized);
+            bystander.readDatagram(datagram.data(), datagram.size(),
+                                   &from, &fromPort);
+
+            answered = true;
+            bystander.writeDatagram(QByteArray(SsdpReply), from, fromPort);
+        }
+    });
+
+    core::UpnpClient client;
+    client.setDiscoveryEndpoint(QHostAddress::LocalHost, bystander.localPort());
+
+    // Anything that is not the loopback address the reply will come from.
+    client.setExpectedGateway(QHostAddress(QStringLiteral("192.168.1.1")));
+
+    QSignalSpy finished(&client, &core::UpnpClient::discoveryFinished);
+    client.discover();
+
+    QVERIFY(finished.wait(core::UpnpClient::DiscoveryTimeoutMs + 2'000));
+    QCOMPARE(finished.count(), 1);
+
+    // It really did reply — otherwise this would pass for the wrong reason, by
+    // testing a network where nothing answered at all.
+    QVERIFY2(answered, "the stand-in never received the search");
+
+    // And the answer was discarded: discovery ends in failure, not with a service.
+    QCOMPARE(finished.first().at(0).toBool(), false);
+    QVERIFY(!client.isAvailable());
 }
 
 QTEST_MAIN(TestUpnp)

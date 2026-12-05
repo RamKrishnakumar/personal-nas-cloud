@@ -68,4 +68,59 @@ bool looksLikeVirtualInterface(const QString& humanReadableName);
  */
 QString preferredLanAddress();
 
+/**
+ * @brief The address of the router this machine actually routes through.
+ *
+ * ### Why this is needed
+ *
+ * UPnP discovery is a multicast question, and *any* device on the network may answer
+ * it. On a network with two routers — a second one behind the first, which is an
+ * ordinary mesh or range-extender arrangement — the wrong one answers whenever the
+ * first has UPnP switched off, which is a common default.
+ *
+ * It then reports its own WAN address, that address is compared against what the
+ * internet sees, they differ, and the connection is classified from an answer given
+ * by a device that is not in the path at all. On the network this was found on, the
+ * result was a working public link reported as impossible and the DDNS updater
+ * switched off.
+ *
+ * Checking the responder against this address is what tells a gateway from a
+ * bystander. The two cases are otherwise identical on the wire: the same device
+ * gives the same answer whether it is upstream of this machine or beside it, and
+ * only the address it answered *from* distinguishes them.
+ *
+ * ### Why it is allowed to fail
+ *
+ * There is no portable API for this; Qt offers none. The implementation is per
+ * platform, and on a platform with no implementation it returns empty — which callers
+ * must read as "do not filter" rather than "no gateway". Degrading to today's
+ * behaviour is right: a filter that silently rejected every answer would turn a
+ * wrong diagnosis into no diagnosis at all.
+ *
+ * @return The gateway's address, or empty when it could not be determined.
+ */
+QString defaultGatewayAddress();
+
+/**
+ * @brief Whether a UPnP answer from @p responder should be believed.
+ *
+ * Pure, and separated from the lookup above so the rule can be tested without a
+ * routing table. The rule is the whole point: trust the answer when the responder is
+ * the gateway, and trust it anyway when the gateway is unknown, because refusing
+ * everything would be worse than today.
+ */
+bool isGatewayAnswerTrustworthy(const QString& responder, const QString& gateway);
+
+/**
+ * @brief Reads the gateway out of Linux's `/proc/net/route`.
+ *
+ * Exposed for testing, and only meaningful on Linux. The format is a tab-separated
+ * table whose addresses are little-endian hex, so `0100A8C0` is 192.168.0.1 — the
+ * byte order is the part worth having a test for, since getting it backwards yields
+ * a plausible-looking address that is simply wrong.
+ *
+ * @return The gateway for the default route, or empty when there is none.
+ */
+QString gatewayFromProcNetRoute(const QByteArray& table);
+
 } // namespace core

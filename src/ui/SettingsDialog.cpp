@@ -414,6 +414,8 @@ QWidget* SettingsDialog::buildPublicPage()
                               int(core::ConnectionType::Unknown));
     m_connectionType->addItem(tr("My router holds the public address"),
                               int(core::ConnectionType::PublicIp));
+    m_connectionType->addItem(tr("Behind a second router of mine"),
+                              int(core::ConnectionType::DoubleNat));
     m_connectionType->addItem(tr("Behind my provider's NAT"),
                               int(core::ConnectionType::CarrierNat));
 

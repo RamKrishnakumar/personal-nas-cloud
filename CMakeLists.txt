@@ -255,6 +255,14 @@ set_target_properties(nestdrive_core PROPERTIES AUTOMOC ON)
 
 target_link_libraries(nestdrive_core PUBLIC Qt6::Core Qt6::Network)
 
+# iphlpapi for GetBestRoute(), used by core::defaultGatewayAddress() to tell the
+# router this machine actually routes through from another router that merely answers
+# UPnP. Qt offers nothing for this, and the distinction is what stops a second router
+# on the network being mistaken for the gateway.
+if(WIN32)
+    target_link_libraries(nestdrive_core PRIVATE iphlpapi)
+endif()
+
 # Read by app::configureApplicationMetadata(), which puts it in the window title.
 target_compile_definitions(nestdrive_core PRIVATE
     NESTDRIVE_VERSION_STRING="${PROJECT_VERSION}"
