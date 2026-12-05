@@ -206,8 +206,25 @@ add_library(nestdrive_core STATIC
     src/core/AppConfig/AppConfig.h
     src/core/AppConfig/AppConfig.cpp
 
+    # Moved here from the executable in v0.7, because AppConfig needs it: config.ini
+    # now lives in the per-user data directory rather than beside the executable, and
+    # this is what knows where that is. Pure Qt6::Core, so it costs the suites
+    # nothing.
+    src/app/Paths.h
+    src/app/Paths.cpp
+
+    # What the Settings dialog edits, and the rules it is checked against. Here
+    # rather than beside the dialog so a test can reach them: the dialog is in the
+    # executable, which no suite links.
+    src/core/Settings/SettingsDraft.h
+    src/core/Settings/SettingsDraft.cpp
+    src/core/Settings/SafeMode.h
+    src/core/Settings/SafeMode.cpp
+
     src/core/Tls/TlsConfig.h
     src/core/Tls/TlsConfig.cpp
+    src/core/Tls/TlsSelection.h
+    src/core/Tls/TlsSelection.cpp
     src/core/Tls/Tailscale.h
     src/core/Tls/Tailscale.cpp
     src/core/Tls/CertRenewer.h
@@ -218,14 +235,42 @@ add_library(nestdrive_core STATIC
     src/core/Net/Upnp.cpp
     src/core/Net/ConnectionCheck.h
     src/core/Net/ConnectionCheck.cpp
+    src/core/Net/ListenerProbe.h
+    src/core/Net/ListenerProbe.cpp
+    src/core/Net/LocalAddress.h
+    src/core/Net/LocalAddress.cpp
+    src/core/Net/ExternalReach.h
+    src/core/Net/ExternalReach.cpp
     src/core/Remote/RemoteMethod.h
     src/core/Remote/RemoteMethod.cpp
+    src/core/Remote/RemoteDiagnostics.h
+    src/core/Remote/RemoteDiagnostics.cpp
+
+    # Telling the owner the link, when it is a link that works from outside.
+    src/core/Notify/LinkAnnouncement.h
+    src/core/Notify/LinkAnnouncement.cpp
+    src/core/Notify/SmtpClient.h
+    src/core/Notify/SmtpClient.cpp
 )
 
-# CertRenewer, UpnpClient and ConnectionCheck are QObjects with signals.
+# CertRenewer, UpnpClient, ConnectionCheck, ListenerProbe and SmtpClient are QObjects
+# with signals.
 set_target_properties(nestdrive_core PROPERTIES AUTOMOC ON)
 
 target_link_libraries(nestdrive_core PUBLIC Qt6::Core Qt6::Network)
+
+# iphlpapi for GetBestRoute(), used by core::defaultGatewayAddress() to tell the
+# router this machine actually routes through from another router that merely answers
+# UPnP. Qt offers nothing for this, and the distinction is what stops a second router
+# on the network being mistaken for the gateway.
+if(WIN32)
+    target_link_libraries(nestdrive_core PRIVATE iphlpapi)
+endif()
+
+# Read by app::configureApplicationMetadata(), which puts it in the window title.
+target_compile_definitions(nestdrive_core PRIVATE
+    NESTDRIVE_VERSION_STRING="${PROJECT_VERSION}"
+)
 
 target_include_directories(nestdrive_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -272,13 +317,17 @@ qt_add_resources(nestdrive_handlers "nestdrive_icons"
 qt_add_executable(MyNAS
     src/main.cpp
 
-    src/app/Paths.h
-    src/app/Paths.cpp
+    # src/app/Paths.* is in nestdrive_core, not here. Listing it in both would
+    # compile it twice and fail the link on duplicate symbols.
 
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
     src/ui/AccountDialog.h
     src/ui/AccountDialog.cpp
+    src/ui/SettingsDialog.h
+    src/ui/SettingsDialog.cpp
+    src/ui/HelpDialog.h
+    src/ui/HelpDialog.cpp
     src/ui/TrayManager.h
     src/ui/TrayManager.cpp
 
@@ -287,6 +336,18 @@ qt_add_executable(MyNAS
 
     src/core/DdnsUpdater/DdnsUpdater.h
     src/core/DdnsUpdater/DdnsUpdater.cpp
+)
+
+# The user guide, compiled into the binary so Help works with no network and no
+# companion files. Rendered by HelpDialog with QTextEdit::setMarkdown(), which means
+# docs/GUIDE.md is the single copy: the same bytes are read by anyone browsing the
+# repository and by anyone pressing Help. Shipping generated HTML alongside it would
+# be a second copy to keep in step, and the two would not stay in step.
+qt_add_resources(MyNAS "nestdrive_docs"
+    PREFIX "/docs"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/docs"
+    FILES
+        docs/GUIDE.md
 )
 
 # ── Include directories ───────────────────────────────────────────────────────
@@ -461,6 +522,39 @@ if(WIN32 OR APPLE)
     set_target_properties(nestdrive_mkicon PROPERTIES
         WIN32_EXECUTABLE FALSE
         MACOSX_BUNDLE    FALSE)
+
+    # ── Running it needs Qt's own DLLs findable, and that is not a given ──────
+    #
+    # This is the only build step in the project that *runs* a freshly-built Qt
+    # application, and on Windows that means Qt6Core.dll and Qt6Gui.dll have to be
+    # resolvable by the loader before main() is reached. Everything else Qt-related
+    # in the build — moc, uic, rcc — is invoked by absolute path, so a build
+    # environment has no reason to put Qt's bin directory on PATH, and Qt Creator's
+    # build step does not.
+    #
+    # The result was a build that failed in the IDE and nowhere else:
+    #
+    #     [ 83%] Generating the Windows application icon from packaging/nestdrive.svg
+    #     jom: ...\CMakeFiles\MyNAS.dir\build.make [nestdrive.ico] Error 2
+    #
+    # with no further explanation, because the process never started: the loader
+    # error is not something the program can report. A command line run with Qt on
+    # PATH — which is how this was always verified, and how install-qt-action leaves
+    # the CI runners — succeeds, so neither local verification nor CI could see it.
+    #
+    # Prepended rather than replacing PATH: on a MinGW toolchain the tool also needs
+    # libgcc, libstdc++ and libwinpthread from the compiler's own bin directory, and
+    # replacing PATH outright would trade this failure for that one.
+    #
+    # The semicolons are escaped because the value has to survive as a single
+    # argument. Unescaped, CMake reads them as list separators and the one PATH
+    # argument becomes a dozen arguments to the program.
+    string(REPLACE ";" "\\;" NESTDRIVE_HOST_PATH "$ENV{PATH}")
+
+    set(NESTDRIVE_MKICON
+        "${CMAKE_COMMAND}" -E env
+        "PATH=$<TARGET_FILE_DIR:Qt6::Core>\\;${NESTDRIVE_HOST_PATH}"
+        "$<TARGET_FILE:nestdrive_mkicon>")
 endif()
 
 if(WIN32)
@@ -472,7 +566,7 @@ if(WIN32)
     # does not provide and this does not need.
     add_custom_command(
         OUTPUT  "${NESTDRIVE_ICO}"
-        COMMAND nestdrive_mkicon "${NESTDRIVE_ICON_SVG}" "${NESTDRIVE_ICO}" 256
+        COMMAND ${NESTDRIVE_MKICON} "${NESTDRIVE_ICON_SVG}" "${NESTDRIVE_ICO}" 256
         DEPENDS nestdrive_mkicon "${NESTDRIVE_ICON_SVG}"
         COMMENT "Generating the Windows application icon from packaging/nestdrive.svg"
         VERBATIM
@@ -496,9 +590,12 @@ if(WIN32)
 elseif(APPLE)
     set(NESTDRIVE_ICNS "${CMAKE_CURRENT_BINARY_DIR}/nestdrive.icns")
 
+    # Through the same wrapper as Windows, though macOS does not need it: CMake bakes
+    # an rpath into the build-tree binary, so the Qt frameworks are found without
+    # help. Using one form for both means there is no second code path to be wrong.
     add_custom_command(
         OUTPUT  "${NESTDRIVE_ICNS}"
-        COMMAND nestdrive_mkicon "${NESTDRIVE_ICON_SVG}" "${NESTDRIVE_ICNS}" 1024
+        COMMAND ${NESTDRIVE_MKICON} "${NESTDRIVE_ICON_SVG}" "${NESTDRIVE_ICNS}" 1024
         DEPENDS nestdrive_mkicon "${NESTDRIVE_ICON_SVG}"
         COMMENT "Generating the macOS application icon from packaging/nestdrive.svg"
         VERBATIM
@@ -585,5 +682,100 @@ set(CPACK_NSIS_DISPLAY_NAME          "NestDrive ${PROJECT_VERSION}")
 # stale DLL beside a new executable fails at load time with a message that names
 # neither version.
 set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+
+# ── Closing the running application before replacing it ──────────────────────
+# The defect this fixes, reported against v0.7's installer:
+#
+#     Error opening file for writing:
+#     C:\Program Files\NestDrive\MyNAS.exe
+#     Abort / Retry / Ignore
+#
+# Windows will not let a running executable be overwritten, and NestDrive is a
+# program that is *routinely* running when its own upgrade is started: closing the
+# window leaves it in the notification area — see src/ui/TrayManager.cpp and the
+# setQuitOnLastWindowClosed(false) in src/main.cpp — so the usual "I closed it
+# first" is not enough. Nothing in NSIS's own message says any of that, so the
+# installer looked broken rather than blocked.
+#
+# ENABLE_UNINSTALL_BEFORE_INSTALL above does not cover it. That runs the previous
+# version's uninstaller from .onInit, and its Delete of a locked file fails silently
+# — so the install proceeds and hits the same lock a moment later.
+#
+# ── Two constraints on how this is written ───────────────────────────────────
+#
+# 1. A CMake bracket argument, [[ ]], so nothing here is interpreted on the way into
+#    the variable.
+#
+#    That is necessary and *not* sufficient, which is the part that cost a failed
+#    release. The value travels through CMake twice: once into CPackConfig.cmake, and
+#    again when `cpack` re-reads that file as CMake. The bracket argument only covers
+#    the first trip. On the second, the value is an ordinary quoted argument, so CMake
+#    applies quoted-argument escapes to it — and `\n` is one of them.
+#
+#    So an NSIS newline written the obvious way, `$\n`, arrives in CPackConfig.cmake
+#    intact and is then turned into a `$` followed by a real line break before makensis
+#    ever sees it. NSIS strings cannot span lines, so the MessageBox below came out
+#    split across five of them and the installer failed to compile with
+#    "Problem running NSIS command" and the reason only in NSISOutput.log.
+#
+#    It is written `$\\n` here for that reason: CPackConfig.cmake then holds `$\\n`,
+#    cpack's re-read collapses `\\` to `\`, and makensis receives `$\n`.
+#
+#    The same applies to every CMake escape — `\\`, `\"`, `\t`, `\;`, `\$` and a
+#    backslash before a newline. Any backslash added to these blocks has to be
+#    doubled. Checked by scripts/check-nsis-escapes.cmake, which performs the same
+#    round trip and fails the build if an escape does not survive it.
+#
+# 2. NSIS single-quoted strings only, never double quotes, and no backslash line
+#    continuations. Both of those are the awkward part, and neither is a style
+#    preference: CPack writes these variables into CPackConfig.cmake as
+#    `set(VAR "<value>")` *without escaping anything in the value*, and cpack then
+#    parses that file as CMake. A double quote in here therefore closes the CMake
+#    string early and the rest of the script is re-parsed as stray arguments, which
+#    produces a mangled installer rather than an error. A `\` before a newline is a
+#    CMake line continuation and is silently eaten.
+#
+#    This was caught by reading the generated CPackConfig.cmake, after `cpack -G NSIS`
+#    emitted four "argument not separated from preceding token" developer warnings
+#    that are easy to scroll past. NSIS treats '...' exactly like "..." and still
+#    expands `$\n` inside it, so nothing is lost by the restriction.
+set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS [[
+  ; taskkill exits 0 only when it found a process to signal, and 128 when there was
+  ; none, so this is the detection as well as the polite first attempt. Nothing needs
+  ; installing for it either: taskkill ships with Windows, unlike the nsProcess
+  ; plugin, and every packaging step added here that needed something on the runner
+  ; has broken a release.
+  DetailPrint 'Checking whether NestDrive is running...'
+  nsExec::ExecToLog 'taskkill /IM MyNAS.exe'
+  Pop $0
+  StrCmp $0 '0' 0 nestdrive_not_running
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION 'NestDrive is still running and has to close before it can be replaced.$\\n$\\nLook for it in the notification area if its window is already shut.$\\n$\\nAny transfer in progress will stop.' /SD IDOK IDOK nestdrive_stop
+    Abort 'Installation cancelled: NestDrive is still running.'
+  nestdrive_stop:
+    ; The graceful request above sends the window a close message, which the tray
+    ; handler answers by hiding rather than quitting, so on its own it leaves the
+    ; process alive and the file locked. Give it a moment to shut down cleanly, then
+    ; insist.
+    Sleep 2000
+    nsExec::ExecToLog 'taskkill /F /IM MyNAS.exe /T'
+    Pop $0
+    Sleep 1000
+  nestdrive_not_running:
+]])
+
+# The same thing for the uninstaller, which otherwise leaves MyNAS.exe and the
+# install directory behind and reports success. Placed at the top of the uninstall
+# section, before the file deletions.
+set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS [[
+  DetailPrint 'Closing NestDrive if it is running...'
+  nsExec::ExecToLog 'taskkill /IM MyNAS.exe'
+  Pop $0
+  StrCmp $0 '0' 0 nestdrive_uninstall_clear
+    Sleep 2000
+    nsExec::ExecToLog 'taskkill /F /IM MyNAS.exe /T'
+    Pop $0
+    Sleep 1000
+  nestdrive_uninstall_clear:
+]])
 
 include(CPack)

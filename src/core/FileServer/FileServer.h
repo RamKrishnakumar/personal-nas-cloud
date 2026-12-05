@@ -79,6 +79,18 @@ public:
 
     QString tlsErrorString() const { return m_tlsErrorString; }
 
+    /**
+     * @brief Why the last start() failed to listen, in the socket's own words.
+     *
+     * Needed because the window used to report every start failure as "port already
+     * in use", which is one of several causes and the only one that cannot be fixed
+     * by changing a setting. A port below 1024 on macOS fails with "permission
+     * denied" and an address that has gone away fails with something else again;
+     * telling all three the same thing sends people to hunt for a process that is not
+     * there.
+     */
+    QString listenErrorString() const;
+
     // ── Lifecycle ─────────────────────────────────────────────────────────
     bool    start(quint16 port = 9090);
     void    stop();
