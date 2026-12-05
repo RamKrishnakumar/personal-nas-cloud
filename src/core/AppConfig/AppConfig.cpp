@@ -407,6 +407,43 @@ bool AppConfig::upnpPortForward() const
     return m_settings.value("Remote/upnpPortForward", false).toBool();
 }
 
+bool AppConfig::cleanShutdown() const
+{
+    // True by default, so a config file that predates this — or a fresh install —
+    // is not read as a crash. The alternative would greet every first launch after
+    // an upgrade with a safe-mode notice.
+    return m_settings.value("State/cleanShutdown", true).toBool();
+}
+
+void AppConfig::setCleanShutdown(bool value)
+{
+    m_settings.setValue("State/cleanShutdown", value);
+}
+
+int AppConfig::uncleanStartCount() const
+{
+    return m_settings.value("State/uncleanStarts", 0).toInt();
+}
+
+void AppConfig::setUncleanStartCount(int value)
+{
+    m_settings.setValue("State/uncleanStarts", qMax(0, value));
+}
+
+QString AppConfig::reachServiceUrl() const
+{
+    // Empty is the normal value, and means "whatever the build defaults to" — see
+    // core::ExternalReachCheck::DefaultServiceTemplate. Storing the default here
+    // instead would freeze today's choice into every config file ever written, so a
+    // service that stopped working could not be replaced by an update.
+    return m_settings.value("Remote/reachServiceUrl").toString().trimmed();
+}
+
+void AppConfig::setReachServiceUrl(const QString& value)
+{
+    m_settings.setValue("Remote/reachServiceUrl", value.trimmed());
+}
+
 // ── Email notifications ───────────────────────────────────────────────────────
 //
 // Off until asked for, and asked for explicitly. Mail cannot be sent without the

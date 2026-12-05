@@ -52,7 +52,7 @@ nestdrive_add_test(thumbnailscanner LIBRARIES nestdrive_media)
 # has no SMTP client and so the eight-step conversation is ours to get right.
 foreach(suite tlsconfig tlsselection tailscale certrenewer upnp connectioncheck
               remotemethod remotediagnostics appconfig settingsdraft localaddress
-              linkannouncement smtpclient)
+              linkannouncement smtpclient externalreach safemode)
     nestdrive_add_test(${suite} LIBRARIES nestdrive_core)
 endforeach()
 

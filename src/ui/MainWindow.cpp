@@ -119,6 +119,44 @@ MainWindow::MainWindow(db::Database* database, QWidget* parent)
     , m_fileServer(new FileServer(this))     // Create file server — 'this' = Qt parent (auto memory managed)
     , m_ddnsUpdater(new DdnsUpdater(this))   // Create DDNS updater — 'this' = Qt parent (auto memory managed)
 {
+    // ── Crash bookkeeping ─────────────────────────────────────────────────────
+    // First, before anything that could itself crash, because the whole point is to
+    // have recorded the attempt by the time it does.
+    //
+    // The flag is written false now and true on the way out, so a run that never
+    // reaches the way out leaves it false and the next launch can tell. Two such in
+    // a row set the configured remote method aside for one session — never in
+    // config.ini, which stays as the owner left it. See core::planSafeMode().
+    {
+        const int unclean = m_config.cleanShutdown()
+                                ? 0
+                                : m_config.uncleanStartCount() + 1;
+
+        m_safeMode = core::planSafeMode(
+            unclean, core::remoteMethodFromString(m_config.remoteMethod()));
+
+        qInfo().noquote() << "[Startup]" << m_safeMode.reason;
+
+        m_config.setUncleanStartCount(unclean);
+        m_config.setCleanShutdown(false);
+
+        // Synced immediately. Left to the destructor it would never be written on
+        // the one path that matters — the process ending abruptly — and the flag
+        // would say "clean" after every crash.
+        if (!m_config.save())
+            qWarning() << "[Startup] Could not record this launch in" << m_config.filePath();
+    }
+
+    // Recorded as orderly on any exit that runs the event loop's shutdown, which
+    // includes the tray's Quit and the window being closed. aboutToQuit rather than
+    // the destructor: the destructor also runs on paths where the application is
+    // being torn down after a fault, and marking those clean would defeat this.
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        m_config.setCleanShutdown(true);
+        m_config.setUncleanStartCount(0);
+        m_config.save();
+    });
+
     // ── Window Setup ──────────────────────────────────────────────────────────
     // The version from the build rather than a literal. The title said "v0.5" for
     // the whole of v0.6 and v0.7, which is the kind of thing that makes somebody
@@ -479,8 +517,13 @@ void MainWindow::applyRemoteMethod(core::ConnectionType connection)
         m_config.save();
     }
 
+    // Overridden for this run only when the last couple of launches did not end
+    // cleanly. config.ini is untouched, which is the whole design: see
+    // core::planSafeMode() for why resetting the stored method instead would be
+    // worse than the crash it guards against.
     const core::RemoteMethod configured =
-        core::remoteMethodFromString(m_config.remoteMethod());
+        m_safeMode.active ? core::RemoteMethod::Auto
+                          : core::remoteMethodFromString(m_config.remoteMethod());
 
     const bool tailscaleOnline = m_tailscale && !m_remoteName.isEmpty();
 
@@ -489,10 +532,18 @@ void MainWindow::applyRemoteMethod(core::ConnectionType connection)
                                          tailscaleOnline,
                                          !m_config.ddnsHostname().isEmpty());
 
+    // Said before the fallback note below, because it explains the fallback: with
+    // safe mode on, `configured` is Automatic rather than what the owner chose, so
+    // the usual "X was selected but is not available" wording would be describing a
+    // substitution this made itself and blaming the connection for it.
+    if (m_safeMode.active)
+        m_methodNote = m_safeMode.notice;
+
     // Recorded when the result is not what was asked for. Falling back silently would
     // leave somebody who chose "Public link" with no idea why their link does not
     // work, which is the worst of both outcomes.
-    if (configured != core::RemoteMethod::Auto && configured != m_method) {
+    if (!m_safeMode.active
+        && configured != core::RemoteMethod::Auto && configured != m_method) {
         m_methodNote = tr("%1 was selected but is not available on this connection, "
                           "so %2 is in use.")
                            .arg(core::describeRemoteMethod(configured),
@@ -1121,6 +1172,82 @@ void MainWindow::onChooseFolder()
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 
+void MainWindow::onCheckFromOutside()
+{
+    const QString host = m_config.ddnsHostname().trimmed().isEmpty()
+                             ? (m_connectionCheck ? m_connectionCheck->publicIp()
+                                                  : QString())
+                             : m_config.ddnsHostname().trimmed();
+
+    if (host.isEmpty()) {
+        QMessageBox::information(
+            this, tr("Check from outside"),
+            tr("There is no public address to test yet. Set a hostname in Settings, "
+               "or wait for the connection check to report this home's address."));
+        return;
+    }
+
+    // Asked before anything is sent, because this is the only feature here that
+    // tells a third party anything at all. The hostname is the thing being asked
+    // about so it cannot be withheld, and saying exactly what leaves and what does
+    // not is better than a vaguer warning that gets clicked through.
+    const auto answer = QMessageBox::question(
+        this, tr("Check from outside"),
+        tr("<p>This asks a service on the internet to open "
+           "<tt>http://%1:%2/</tt> and reports what happened — whether the "
+           "connection was refused, ignored, or answered.</p>"
+           "<p>It is the only question that cannot be answered from this computer: "
+           "everything else NestDrive reports is worked out from inside your own "
+           "network.</p>"
+           "<p><b>%1 is sent to that service.</b> Your password is not, and neither "
+           "is anything from your library.</p>")
+            .arg(host, QString::number(m_fileServer->port())),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
+
+    if (answer != QMessageBox::Yes)
+        return;
+
+    if (!m_reachCheck) {
+        m_reachCheck = std::make_unique<core::ExternalReachCheck>();
+
+        connect(m_reachCheck.get(), &core::ExternalReachCheck::finished, this,
+                [this](const core::ReachResult& result) {
+            QString body = tr("<p><b>%1</b></p><p>%2</p>")
+                               .arg(result.headline, result.detail);
+
+            if (!result.nextStep.isEmpty())
+                body += tr("<p><b>What to try:</b> %1</p>").arg(result.nextStep);
+
+            QMessageBox report(this);
+            report.setWindowTitle(tr("Check from outside"));
+            report.setTextFormat(Qt::RichText);
+            report.setText(body);
+
+            // Informational for a working link, a warning otherwise. The icon is the
+            // first thing read and it should not take a sentence to find out which
+            // of the two this was.
+            report.setIcon(result.verdict == core::ReachVerdict::Open
+                               ? QMessageBox::Information
+                               : QMessageBox::Warning);
+
+            report.addButton(QMessageBox::Close);
+            report.exec();
+        });
+    }
+
+    // The owner's choice of service, when they have made one. Empty restores the
+    // default inside ExternalReachCheck, so there is one place that decides it.
+    m_reachCheck->setServiceTemplate(m_config.reachServiceUrl());
+
+    if (m_reachCheck->isRunning()) {
+        QMessageBox::information(this, tr("Check from outside"),
+                                 tr("A check is already running."));
+        return;
+    }
+
+    m_reachCheck->start(host, m_fileServer->port());
+}
+
 void MainWindow::onShowGuide()
 {
     // Modeless, and that is the point of it rather than an oversight: the guide is
@@ -1612,8 +1739,21 @@ bool MainWindow::showRemoteAccessOnce()
     dialog.setText(body);
 
     QPushButton* forward = nullptr;
-    if (m_method == core::RemoteMethod::Public)
+    QPushButton* outside = nullptr;
+
+    if (m_method == core::RemoteMethod::Public) {
         forward = dialog.addButton(tr("Forward the port"), QMessageBox::ActionRole);
+
+        // Offered only on this path, because it is the only one where the answer
+        // could be no. The tailnet does not traverse anything that could refuse it,
+        // and local-network-only is not meant to be reachable from outside at all.
+        //
+        // Worth more than everything above it in this dialog put together: every
+        // other line is inferred from inside the network, and the one question that
+        // matters cannot be answered from here.
+        outside = dialog.addButton(tr("Check from outside"),
+                                   QMessageBox::ActionRole);
+    }
 
     // Re-check, because this dialog is most often opened immediately after changing
     // something — signing into Tailscale, enabling MagicDNS — and closing the
@@ -1634,6 +1774,11 @@ bool MainWindow::showRemoteAccessOnce()
 
     if (forward && clicked == forward) {
         onForwardPort();
+        return false;
+    }
+
+    if (outside && clicked == outside) {
+        onCheckFromOutside();
         return false;
     }
 

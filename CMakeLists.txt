@@ -218,6 +218,8 @@ add_library(nestdrive_core STATIC
     # executable, which no suite links.
     src/core/Settings/SettingsDraft.h
     src/core/Settings/SettingsDraft.cpp
+    src/core/Settings/SafeMode.h
+    src/core/Settings/SafeMode.cpp
 
     src/core/Tls/TlsConfig.h
     src/core/Tls/TlsConfig.cpp
@@ -237,6 +239,8 @@ add_library(nestdrive_core STATIC
     src/core/Net/ListenerProbe.cpp
     src/core/Net/LocalAddress.h
     src/core/Net/LocalAddress.cpp
+    src/core/Net/ExternalReach.h
+    src/core/Net/ExternalReach.cpp
     src/core/Remote/RemoteMethod.h
     src/core/Remote/RemoteMethod.cpp
     src/core/Remote/RemoteDiagnostics.h

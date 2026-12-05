@@ -47,12 +47,14 @@
 #include "core/Tls/TlsConfig.h"     // resolveTlsPath(), so this reads the file the server serves
 
 #include "core/Net/ConnectionCheck.h"   // Public address, or behind the provider's NAT?
+#include "core/Net/ExternalReach.h"     // Can anything out there actually reach us?
 #include "core/Net/ListenerProbe.h"     // Is anything actually listening on that address?
 #include "core/Net/Upnp.h"              // Asks the router directly, and can forward a port
 #include "core/Notify/LinkAnnouncement.h"   // Whether the link is worth emailing, and what to say
 #include "core/Notify/SmtpClient.h"         // Sends it, since Qt has no SMTP client
 #include "core/Remote/RemoteDiagnostics.h" // How far remote access got, and what stopped it
 #include "core/Remote/RemoteMethod.h"   // Which of the two paths to use
+#include "core/Settings/SafeMode.h"        // Starting cautiously after repeated crashes
 #include "core/Settings/SettingsDraft.h"   // What the Settings dialog edits
 
 #include <memory>
@@ -165,6 +167,19 @@ private slots:
      * Settings dialog is used beside it — which is how it is actually read.
      */
     void onShowGuide();
+
+    /**
+     * @brief Asks something on the internet to connect back, and reports what it hit.
+     *
+     * The one question this application cannot answer about itself. Everything else
+     * it reports about remote access is inferred from inside the network, where a
+     * correct address, a listening socket, a resolving hostname and a
+     * correct-looking forwarding rule can all be true at once and the link still
+     * dead.
+     *
+     * Confirms before sending, because the hostname goes to a third party.
+     */
+    void onCheckFromOutside();
 
 private:
     /**
@@ -386,6 +401,20 @@ private:
     std::unique_ptr<core::UpnpClient>     m_upnp;
     std::unique_ptr<core::ConnectionCheck> m_connectionCheck;
     std::unique_ptr<core::ListenerProbe>  m_probe;
+
+    /**
+     * Tests reachability from the internet. Like m_mail, it outlives any one run and
+     * is not rebuilt by rebuildRemoteAccess(): nothing about it depends on which
+     * remote method is in use.
+     */
+    std::unique_ptr<core::ExternalReachCheck> m_reachCheck;
+
+    /**
+     * Decided once, at the top of the constructor, from how the previous runs ended.
+     * When active, this session uses Automatic remote access regardless of what is
+     * configured — and config.ini is left exactly as the owner set it.
+     */
+    core::SafeModeDecision m_safeMode;
 
     /**
      * Sends the link by email. Outlives any one send, unlike the two above, because

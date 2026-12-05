@@ -285,3 +285,36 @@ sender=
 ; restart does not re-send a notification about a link that has not changed.
 lastAnnouncedUrl=
 lastAnnouncedAddress=
+
+; ── Checking reachability from outside ───────────────────────────────────────
+;
+; Which service is asked to connect back to this server, for the "Check from
+; outside" button on the Remote access window. That check answers the one question
+; nothing on this machine can: whether a request from the internet actually arrives.
+;
+; A URL template whose %1 is replaced with the percent-encoded address to fetch.
+;
+; Leave it empty — the normal value — to use whatever the build defaults to. Storing
+; the default here instead would freeze today's choice into every config file ever
+; written, so a service that stopped working could not be replaced by an update.
+;
+; It is a setting at all because NestDrive has no server of its own to ask, so the
+; check necessarily relies on somebody else's. Substitute one you trust, or one you
+; run yourself.
+;
+; Only the hostname or address being tested is sent. No credentials, and nothing
+; from the library.
+;reachServiceUrl=
+
+; ── Written by NestDrive, not by you ─────────────────────────────────────────
+;
+; How the last run ended, so that an application crashing during startup can be
+; got past. cleanShutdown is written false early in startup and true on the way
+; out, so a run that never reaches the way out leaves it false.
+;
+; After two unclean starts in a row, remote access begins on Automatic for one
+; session. The method above is NOT changed — it is named in a notice in the window
+; and comes back after one normal shutdown. See core::planSafeMode().
+[State]
+cleanShutdown=true
+uncleanStarts=0

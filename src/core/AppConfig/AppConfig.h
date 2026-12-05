@@ -196,6 +196,36 @@ public:
      */
     QString  ffmpegPath()   const;
 
+    // ── Crash bookkeeping ────────────────────────────────────────────────
+    /**
+     * @brief Whether the previous run recorded an orderly exit.
+     *
+     * Written false early in startup and true on the way out, so a run that never
+     * reaches the way out leaves it false. Defaults to **true** on a config file
+     * that has never seen it, so a fresh install is not treated as having crashed.
+     */
+    bool cleanShutdown() const;
+    void setCleanShutdown(bool value);
+
+    /** Launches in a row that found no orderly exit recorded. See core::planSafeMode. */
+    int  uncleanStartCount() const;
+    void setUncleanStartCount(int value);
+
+    /**
+     * @brief Which service is asked to connect back, for the outside check.
+     *
+     * A URL template whose `%1` is replaced with the percent-encoded address to
+     * fetch. Empty — the normal value — means use the built-in default, so that a
+     * service which stops working can be replaced by an update rather than needing
+     * every existing config file edited.
+     *
+     * Exists as a setting because this project has no server of its own to ask, so
+     * the check necessarily depends on somebody else's, and the owner should be able
+     * to substitute one they trust or run themselves.
+     */
+    QString reachServiceUrl() const;
+    void    setReachServiceUrl(const QString& value);
+
     // ── Email notifications ──────────────────────────────────────────────
     /**
      * @brief Whether to email the link when it changes.
