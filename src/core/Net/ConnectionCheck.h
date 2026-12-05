@@ -40,6 +40,30 @@ enum class ConnectionType
      * changes it.
      */
     CarrierNat,
+
+    /**
+     * A second router of the owner's own sits in front of this one.
+     *
+     * Told apart from CarrierNat by the router's WAN address being in private space:
+     * a provider's NAT hands out a carrier address or a public one, never 192.168.x.
+     * So a private WAN address means the device upstream belongs to this household,
+     * and that distinction carries two consequences the two cases do not share.
+     *
+     * The first is advice. CarrierNat is final; this is not. A public link works
+     * behind a second router with a forwarding rule on *both* of them, or by putting
+     * the inner one into access-point mode so there is only one network. Telling
+     * somebody "there is no setting that changes it" would be false.
+     *
+     * The second, and the reason this value had to exist rather than being a nicer
+     * message: the public address really is this household's. CarrierNat suppresses
+     * DDNS publishing because the visible address is shared with other subscribers,
+     * and publishing it would point the hostname at somebody else's connection. Here
+     * it is the owner's own address and publishing it is correct. Treating this as
+     * CarrierNat stopped the updater on a connection where it was both needed and
+     * right, so the hostname went stale and the public link broke later, from a
+     * different room, for a reason that had nothing to do with where it broke.
+     */
+    DoubleNat,
 };
 
 /** Short, fit to show the owner. */
@@ -122,6 +146,9 @@ private:
 
     bool m_routerDone = false;
     bool m_publicDone = false;
+
+    /// Makes finished() one-shot per start(). See conclude() for why it has to be.
+    bool m_concluded = false;
 };
 
 /**

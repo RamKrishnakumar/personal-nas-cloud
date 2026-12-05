@@ -57,14 +57,24 @@ QString describeTlsBackend();
 /**
  * @brief Resolves a configured certificate or key path.
  *
- * Relative paths resolve against the executable's directory, never the working
- * directory — config.ini's defaults are the bare names `cert.pem` and `key.pem`, and
- * CMake copies those next to the binary.
+ * Never against the working directory, which for a desktop launch is wherever the
+ * launcher happened to be. A relative path resolves to:
  *
- * Exposed because three places need to agree on it: loadTls(), CertRenewer, and the
- * window's check on a certificate it does not manage. Two of them resolving
- * differently would have the UI reporting on a different file from the one being
- * served — which is a confusing thing to debug and an easy thing to prevent.
+ *   1. beside the executable, if a file is already there — which is where
+ *      `scripts/gen-cert.sh` and the CMake copy rule put cert.pem and key.pem, so a
+ *      development build keeps working unchanged; otherwise
+ *   2. the per-user data directory, which is writable on all three platforms.
+ *
+ * The second rule is what makes the managed Tailscale certificate work on an
+ * installed build at all: its default path is relative, and the executable's
+ * directory is Program Files on Windows, a read-only mount in an AppImage, and
+ * signed payload inside a macOS bundle.
+ *
+ * Exposed because four places need to agree on it: loadTls(), CertRenewer, the
+ * window's check on a certificate it does not manage, and the Settings dialog's
+ * report of where the managed pair lives. Two of them resolving differently would
+ * have the UI reporting on a different file from the one being served — a confusing
+ * thing to debug and an easy thing to prevent.
  */
 QString resolveTlsPath(const QString& path);
 

@@ -29,6 +29,10 @@
 #include <QComboBox>        // Drop-down list widget
                             // Used to choose how the library is reached from outside.
 
+#include <QLineEdit>        // Single-line text box
+                            // Used read-only for the addresses, because unlike a label
+                            // its width does not grow with its contents.
+
 // —— Our Own Module Includes —————————————————————————————————————————————————————————————————
 
 #include "core/FileServer/FileServer.h"     // HTTP file server — serves files over LAN/internet
@@ -43,8 +47,15 @@
 #include "core/Tls/TlsConfig.h"     // resolveTlsPath(), so this reads the file the server serves
 
 #include "core/Net/ConnectionCheck.h"   // Public address, or behind the provider's NAT?
+#include "core/Net/ExternalReach.h"     // Can anything out there actually reach us?
+#include "core/Net/ListenerProbe.h"     // Is anything actually listening on that address?
 #include "core/Net/Upnp.h"              // Asks the router directly, and can forward a port
+#include "core/Notify/LinkAnnouncement.h"   // Whether the link is worth emailing, and what to say
+#include "core/Notify/SmtpClient.h"         // Sends it, since Qt has no SMTP client
+#include "core/Remote/RemoteDiagnostics.h" // How far remote access got, and what stopped it
 #include "core/Remote/RemoteMethod.h"   // Which of the two paths to use
+#include "core/Settings/SafeMode.h"        // Starting cautiously after repeated crashes
+#include "core/Settings/SettingsDraft.h"   // What the Settings dialog edits
 
 #include <memory>
                             // MainWindow creates and owns one instance of this.
@@ -116,6 +127,19 @@ private slots:
     /** Asks the router to forward the server's port to this machine. */
     void onForwardPort();
 
+private:
+    /**
+     * @brief Shows what to type into a router that will not do it over UPnP.
+     *
+     * Names this machine's actual address rather than describing where to find it,
+     * because that is the field people get wrong — a machine has several addresses
+     * and only one of them is on the network. Offers to open the router's admin page
+     * and to copy the address, so neither has to be transcribed by hand.
+     */
+    void showPortForwardingInstructions();
+
+private slots:
+
     /**
      * @brief Chooses which folder is shared, and remembers it.
      *
@@ -127,7 +151,105 @@ private slots:
     /** Puts the shareable address on the clipboard. */
     void onCopyLink();
 
+    /**
+     * @brief Opens the Settings dialog and applies what comes back.
+     *
+     * The replacement for editing config.ini by hand, which on a packaged install
+     * meant editing a file under Program Files or inside an .app bundle — so in
+     * practice it meant the defaults were the only settings most installs had.
+     */
+    void onShowSettings();
+
+    /**
+     * @brief Opens the user guide, which is compiled into the binary.
+     *
+     * Modeless, so it can be left open on the port-forwarding section while the
+     * Settings dialog is used beside it — which is how it is actually read.
+     */
+    void onShowGuide();
+
+    /**
+     * @brief Asks something on the internet to connect back, and reports what it hit.
+     *
+     * The one question this application cannot answer about itself. Everything else
+     * it reports about remote access is inferred from inside the network, where a
+     * correct address, a listening socket, a resolving hostname and a
+     * correct-looking forwarding rule can all be true at once and the link still
+     * dead.
+     *
+     * Confirms before sending, because the hostname goes to a third party.
+     */
+    void onCheckFromOutside();
+
 private:
+    /**
+     * @brief Re-reads Tailscale's status and refreshes everything derived from it.
+     *
+     * One subprocess that answers in milliseconds, so it is safe on a button press.
+     * Behind Re-check in both the Settings dialog and the Remote access dialog,
+     * because the common case after fixing something — signing in, enabling MagicDNS
+     * — is wanting to know whether it worked without restarting the application.
+     */
+    void refreshRemoteStatus();
+
+    /** Everything core::diagnoseRemoteAccess() needs, gathered from live state. */
+    core::RemoteFacts collectRemoteFacts() const;
+
+    /** The current diagnosis. Cheap: no subprocess, just the stored facts. */
+    core::RemoteDiagnosis currentDiagnosis() const;
+
+    /**
+     * @brief Brings the banner, the addresses and any open dialog up to date.
+     *
+     * Separate from refreshRemoteStatus() so that callers which have *just* queried
+     * Tailscale do not query it again. Running the certificate check twice in a row
+     * is harmless but makes the log read as though something is retrying.
+     */
+    void updateRemoteUi();
+
+    /**
+     * @brief Writes an accepted draft through to config.ini and the running server.
+     *
+     * Applies what can be applied live, and asks before restarting the server when a
+     * change cannot take effect without it — a dialog that accepted a new port and
+     * went on serving the old one would be worse than one that said so.
+     */
+    void applySettings(const core::SettingsDraft& before,
+                       const core::SettingsDraft& after);
+
+    /**
+     * @brief Shows the Remote access dialog once.
+     *
+     * @return true when the owner pressed Re-check and wants it shown again. The
+     *         caller loops on that rather than this function calling itself, which
+     *         would leave each previous dialog alive with its own nested event loop.
+     */
+    bool showRemoteAccessOnce();
+
+    /** Shows or hides the address rows and fills them in. */
+    void refreshAddressBar();
+
+    /**
+     * @brief Emails the link, if there is one and it has changed.
+     *
+     * Safe to call as often as convenient, which is why it is called from both the
+     * server starting and remote access settling rather than from one carefully
+     * chosen place: the decision is core::planAnnouncement(), the de-duplication
+     * lives in config.ini, and a call with nothing new to say does nothing and says
+     * why in the log.
+     */
+    void announceLinkIfChanged();
+
+    /**
+     * @brief Reports a failed start: a short headline, and the reason in the banner.
+     *
+     * Split because the two have different constraints. The headline shares the
+     * control bar, where a long string widens the window; the reason is another
+     * component's message, often a sentence naming a path, and belongs somewhere
+     * that wraps.
+     */
+    void reportStartFailure(const QString& headline, const QString& detail);
+
     /** Prompts for the administrator account when none exists yet. */
     void promptForFirstAdminIfNeeded();
 
@@ -150,6 +272,14 @@ private:
      * core::ConnectionCheck reports. Nothing here blocks the window.
      */
     void setUpRemoteAccess();
+
+    /**
+     * @brief Does the work setUpRemoteAccess() defers.
+     *
+     * Only ever reached through the event loop, which is what makes destroying the
+     * previous run's objects safe. Call setUpRemoteAccess() instead.
+     */
+    void rebuildRemoteAccess();
 
     /**
      * @brief Finishes setup once the connection type is known.
@@ -207,17 +337,51 @@ private:
     
     void loadConfig(); // Helper method to load settings from config.ini — called once in constructor
 
-    QTreeView*        m_fileTree   = nullptr; // The file browser tree — shows E:/ contents
+    QTreeView*        m_fileTree   = nullptr; // The file browser tree — shows the shared folder
     QFileSystemModel* m_fileModel  = nullptr; // Supplies live filesystem data to m_fileTree
     QPushButton*      m_serverBtn  = nullptr; // "▶ Start Server" / "■ Stop Server" toggle button
-    QLabel*           m_serverStatus = nullptr; // Shows server URL or "Server stopped" text
-    QPushButton*      m_accountsBtn  = nullptr; // Opens the account dialog
+
+    /**
+     * @brief Short state only — "● Running", never an address.
+     *
+     * Addresses moved to m_localAddress and m_remoteAddress below, and that is the
+     * whole of the fix for a window that grew wider than the screen. A QLabel's
+     * width hint is the width of its text, so appending a MagicDNS name to this
+     * label made the layout demand room for the whole string and the window obliged,
+     * pushing its own controls off the right-hand edge.
+     */
+    QLabel*           m_serverStatus = nullptr;
+
     QLabel*           m_accountWarning = nullptr; // Shown while no account exists
-    QPushButton*      m_remoteBtn    = nullptr; // Opens the remote access dialog
-    QPushButton*      m_folderBtn    = nullptr; // Chooses the folder to share
-    QPushButton*      m_copyLinkBtn  = nullptr; // Copies the shareable address
     QLabel*           m_certWarning  = nullptr; // Shown while the certificate is near expiry
     QComboBox*        m_remoteMethodBox = nullptr; // Auto / Tailscale / Public link / LAN
+
+    /**
+     * @brief The two addresses, each in a line edit with its own Copy button.
+     *
+     * Read-only QLineEdits rather than labels for three reasons that all matter here:
+     * their width hint does not depend on their contents, they scroll instead of
+     * being elided, and their text can be selected and copied even by somebody who
+     * does not notice the button.
+     */
+    QWidget*          m_localRow      = nullptr;
+    QLineEdit*        m_localAddress  = nullptr;
+    QWidget*          m_remoteRow     = nullptr;
+    QLineEdit*        m_remoteAddress = nullptr;
+    QLabel*           m_remoteCaption = nullptr;
+    QPushButton*      m_copyRemoteBtn = nullptr;
+
+    /**
+     * @brief The secondary controls, in a toolbar rather than the control bar.
+     *
+     * A QToolBar is the one container that handles not fitting: when the window is
+     * too narrow for every button it moves the rest behind an overflow arrow instead
+     * of forcing the window wider. Five buttons in a QHBoxLayout did the opposite,
+     * and at 125% scaling on a 1366-wide laptop that was enough on its own to push
+     * the window off the screen.
+     */
+    class QToolBar* m_toolBar        = nullptr;
+    QAction*        m_accountsAction = nullptr;
 
     // ── Core Component Members ─────────────────────────────────────────────────
     // Both are heap-allocated with 'this' as Qt parent, so they are automatically
@@ -236,9 +400,50 @@ private:
     std::unique_ptr<core::CertRenewer>    m_certRenewer;
     std::unique_ptr<core::UpnpClient>     m_upnp;
     std::unique_ptr<core::ConnectionCheck> m_connectionCheck;
+    std::unique_ptr<core::ListenerProbe>  m_probe;
+
+    /**
+     * Tests reachability from the internet. Like m_mail, it outlives any one run and
+     * is not rebuilt by rebuildRemoteAccess(): nothing about it depends on which
+     * remote method is in use.
+     */
+    std::unique_ptr<core::ExternalReachCheck> m_reachCheck;
+
+    /**
+     * Decided once, at the top of the constructor, from how the previous runs ended.
+     * When active, this session uses Automatic remote access regardless of what is
+     * configured — and config.ini is left exactly as the owner set it.
+     */
+    core::SafeModeDecision m_safeMode;
+
+    /**
+     * Sends the link by email. Outlives any one send, unlike the two above, because
+     * nothing about it depends on the remote method — so it is not torn down and
+     * rebuilt by rebuildRemoteAccess().
+     */
+    std::unique_ptr<core::SmtpClient>     m_mail;
 
     /// MagicDNS name from the last status query, empty when there is none.
     QString m_remoteName;
+
+    /**
+     * @brief The whole of the last `tailscale status --json` answer.
+     *
+     * Kept rather than reduced to the name, because the diagnosis needs the backend
+     * state, whether MagicDNS is on, and how many peers are up — and querying again
+     * at each point that wants one of those would run four subprocesses to answer one
+     * question.
+     */
+    core::TailscaleStatus m_tailscaleStatus;
+
+    /// The dialog currently open, so pushed-in status reaches it. Not owned.
+    class SettingsDialog* m_settingsDialog = nullptr;
+
+    /**
+     * The user guide while it is open, or null. Held so a second press raises the
+     * existing window instead of stacking identical copies; cleared on destroyed().
+     */
+    class HelpDialog* m_guide = nullptr;
 
     /// What detection concluded, and which path is actually in use.
     core::ConnectionType m_connection = core::ConnectionType::Unknown;
@@ -246,6 +451,18 @@ private:
 
     /// Why the effective method differs from what was configured, or empty.
     QString m_methodNote;
+
+    /// True between setUpRemoteAccess() and the queued rebuild it asked for.
+    bool m_remoteRebuildQueued = false;
+
+    /**
+     * @brief The last DDNS problem that a successful update could not reveal.
+     *
+     * Set from DdnsUpdater::hostnameMismatch. Held rather than only shown once,
+     * because the Remote access dialog is where somebody goes to ask why the public
+     * link does not work, and this is the answer.
+     */
+    QString m_ddnsNote;
 
     // ── Private Helper Method ──────────────────────────────────────────────────
 

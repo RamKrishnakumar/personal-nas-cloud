@@ -1,5 +1,6 @@
 #include "core/Net/ConnectionCheck.h"
 
+#include "core/Net/LocalAddress.h"
 #include "core/Net/Upnp.h"
 
 #include <QDebug>
@@ -33,6 +34,31 @@ bool isReservedForCarrierNat(const QString& address)
     return parsed.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10);
 }
 
+/**
+ * @brief True for RFC 1918 private space.
+ *
+ * Used on the *router's* reported WAN address, where it means something quite
+ * specific: a provider's NAT hands its customers either a carrier address or a
+ * public one, never 192.168.x. So a router whose WAN side is in private space has
+ * another router of the household's own in front of it.
+ *
+ * This is the same test that was wrong in FileServer::localIP() — see
+ * core::isUsableLanAddress() — and it is right here for the opposite reason. There
+ * the question was "is this address reachable by a peer", which private space does
+ * not answer. Here the question is "is the thing upstream of this router the
+ * provider's", and private space answers it conclusively.
+ */
+bool isPrivateAddress(const QString& address)
+{
+    const QHostAddress parsed(address);
+    if (parsed.protocol() != QAbstractSocket::IPv4Protocol)
+        return false;
+
+    return parsed.isInSubnet(QHostAddress(QStringLiteral("10.0.0.0")), 8)
+           || parsed.isInSubnet(QHostAddress(QStringLiteral("172.16.0.0")), 12)
+           || parsed.isInSubnet(QHostAddress(QStringLiteral("192.168.0.0")), 16);
+}
+
 } // namespace
 
 QString describeConnectionType(ConnectionType type)
@@ -42,6 +68,8 @@ QString describeConnectionType(ConnectionType type)
         return QObject::tr("Public IP address");
     case ConnectionType::CarrierNat:
         return QObject::tr("Behind the provider's NAT");
+    case ConnectionType::DoubleNat:
+        return QObject::tr("Behind a second router");
     case ConnectionType::Unknown:
         break;
     }
@@ -56,6 +84,8 @@ QString connectionTypeToString(ConnectionType type)
         return QStringLiteral("public");
     case ConnectionType::CarrierNat:
         return QStringLiteral("carrierNat");
+    case ConnectionType::DoubleNat:
+        return QStringLiteral("doubleNat");
     case ConnectionType::Unknown:
         break;
     }
@@ -72,6 +102,9 @@ ConnectionType connectionTypeFromString(const QString& text)
 
     if (value == QLatin1String("carriernat"))
         return ConnectionType::CarrierNat;
+
+    if (value == QLatin1String("doublenat"))
+        return ConnectionType::DoubleNat;
 
     return ConnectionType::Unknown;
 }
@@ -94,8 +127,22 @@ ConnectionType classifyConnection(const QString& routerWanIp, const QString& pub
 
     // The direct question, and the reliable answer: the router either holds the
     // address the internet sees, or something between them does.
-    return routerWanIp.trimmed() == publicIp.trimmed() ? ConnectionType::PublicIp
-                                                       : ConnectionType::CarrierNat;
+    if (routerWanIp.trimmed() == publicIp.trimmed())
+        return ConnectionType::PublicIp;
+
+    // Something is in between — and *whose* it is follows from the address it gave.
+    //
+    // A provider's NAT hands out a carrier address or a public one, never 192.168.x.
+    // So a private WAN address means the device upstream is the household's own
+    // second router, which is a different situation with different advice and, more
+    // importantly, different DDNS behaviour: the public address is still theirs.
+    //
+    // Reporting both of these as CarrierNat is what stopped the updater on a working
+    // connection. See ConnectionType::DoubleNat.
+    if (isPrivateAddress(routerWanIp))
+        return ConnectionType::DoubleNat;
+
+    return ConnectionType::CarrierNat;
 }
 
 ConnectionCheck::ConnectionCheck(UpnpClient* upnp, QObject* parent)
@@ -113,6 +160,7 @@ void ConnectionCheck::start()
     m_publicIp.clear();
     m_routerDone = false;
     m_publicDone = false;
+    m_concluded  = false;
 
     fetchPublicAddress();
 
@@ -120,6 +168,25 @@ void ConnectionCheck::start()
         m_routerDone = true;
         conclude();
         return;
+    }
+
+    // Told which router to believe before discovery starts. Without this the inner
+    // router of a two-router network answers on behalf of a device that is not in
+    // this machine's path, and its WAN address — private, and nothing to do with the
+    // internet edge — classifies the whole connection. Empty on a platform that
+    // cannot determine the gateway, which accepts any responder as before.
+    const QString gateway = defaultGatewayAddress();
+    m_upnp->setExpectedGateway(QHostAddress(gateway));
+
+    // Logged, because without it "why was that answer believed" takes a routing
+    // table and a guess to work out — which is exactly what it took the first time.
+    // Empty is an ordinary outcome and says so rather than looking like a failure.
+    if (gateway.isEmpty()) {
+        qInfo() << "[Connection] This machine's gateway could not be determined, so "
+                   "any UPnP answer will be accepted.";
+    } else {
+        qInfo().noquote() << "[Connection] Routing through" << gateway
+                          << "— only UPnP answers from there are believed.";
     }
 
     // Both run at once. They are independent, and running them in sequence would
@@ -185,7 +252,20 @@ void ConnectionCheck::conclude()
     if (!m_routerDone || !m_publicDone)
         return;
 
-    m_result = classifyConnection(m_routerWanIp, m_publicIp);
+    // Emitted at most once per start(), and the guard is not defensive padding.
+    // Three separate UpnpClient signals land in this function — externalAddressReceived,
+    // failed and discoveryFinished — and a router that answers discovery and then
+    // fails the address request reaches it twice. Each emission runs the whole of
+    // MainWindow::applyRemoteMethod(), which recreates the certificate renewer,
+    // restarts the DDNS updater and may request a certificate: work that is wasteful
+    // the second time and, because it destroys and rebuilds objects, exactly the kind
+    // that must not happen while an earlier emission of this signal is still on the
+    // stack.
+    if (m_concluded)
+        return;
+
+    m_concluded = true;
+    m_result    = classifyConnection(m_routerWanIp, m_publicIp);
 
     qInfo().noquote() << "[Connection]" << explanation();
 
@@ -215,6 +295,20 @@ QString ConnectionCheck::explanation() const
         return tr("The router holds %1, which is also what the internet sees. "
                   "Forwarding a port will work.")
             .arg(m_publicIp);
+    }
+
+    if (m_result == ConnectionType::DoubleNat) {
+        // Says what to do, because unlike the provider's NAT this one can be fixed.
+        // Both remedies are given: forwarding on both routers keeps the two networks
+        // separate, and access-point mode removes the problem rather than solving it
+        // twice, which is the better answer for most households.
+        return tr("This router holds %1, a private address, so another router of "
+                  "yours sits in front of it — the internet sees %2. A public link "
+                  "needs a forwarding rule on both routers. Putting the inner router "
+                  "into access-point mode instead leaves one network and one rule. "
+                  "%2 is still your own address, so the hostname is kept up to date "
+                  "either way.")
+            .arg(m_routerWanIp, m_publicIp);
     }
 
     return tr("The router holds %1 but the internet sees %2. The provider operates "

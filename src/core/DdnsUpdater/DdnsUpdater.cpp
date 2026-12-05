@@ -2,6 +2,9 @@
 
 #include "core/Net/ConnectionCheck.h"
 
+#include <QCoreApplication>
+#include <QHostAddress>
+#include <QHostInfo>
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QUrlQuery>
@@ -32,7 +35,21 @@ static const QString NOIP_UPDATE_URL = "https://dynupdate.no-ip.com/nic/update";
 // Format: "AppName/Version contact@email.com"
 // Without this, No-IP may block requests as anonymous/bot traffic.
 // ─────────────────────────────────────────────────────────────────────────────
-static const QByteArray USER_AGENT = "NestDrive/0.4 nestdrive-app@example.com";
+// The version came from a literal that said 0.4 for the whole of v0.6 and v0.7.
+// No-IP uses this to identify misbehaving clients and rate-limit them, so reporting
+// a version three releases out of date is the opposite of what it is for.
+//
+// The contact address is still a placeholder. No-IP's specification asks for a real
+// one and would be entitled to block a client without it; that is a decision for
+// whoever owns the account, not something to invent here.
+static QByteArray userAgent()
+{
+    const QString version = QCoreApplication::applicationVersion();
+
+    return QStringLiteral("NestDrive/%1 nestdrive-app@example.com")
+        .arg(version.isEmpty() ? QStringLiteral("0") : version)
+        .toLatin1();
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -49,13 +66,22 @@ DdnsUpdater::DdnsUpdater(QObject* parent)
 
 void DdnsUpdater::setCredentials(const QString& username,
                                  const QString& password,
-                                 const QString& hostname)
+                                 const QString& updateHostname,
+                                 const QString& publicHostname)
 {
-    m_username = username;
-    m_password = password;
-    m_hostname = hostname;
+    m_username       = username;
+    m_password       = password;
+    m_updateHostname = updateHostname;
+    m_publicHostname = publicHostname;
 
-    qDebug() << "[DDNS] Credentials set for hostname:" << hostname;
+    // Both logged, because when they differ that is the whole configuration and it
+    // is not guessable from anything else in the log. Never the password.
+    if (m_updateHostname == m_publicHostname) {
+        qDebug() << "[DDNS] Credentials set for hostname:" << m_publicHostname;
+    } else {
+        qInfo() << "[DDNS] Updating" << m_updateHostname
+                << "— the shared address is" << m_publicHostname;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -141,7 +167,7 @@ void DdnsUpdater::updateNow()
         // Final URL format: /nic/update?hostname=nestdrive.ddns.org&myip=1.2.3.4
         QUrl updateUrl(NOIP_UPDATE_URL);
         QUrlQuery query;
-        query.addQueryItem("hostname", m_hostname);
+        query.addQueryItem("hostname", m_updateHostname);
         query.addQueryItem("myip",     wanIp);
         updateUrl.setQuery(query);
 
@@ -157,7 +183,7 @@ void DdnsUpdater::updateNow()
 
         updateReq.setRawHeader("Host",          "dynupdate.no-ip.com");
         updateReq.setRawHeader("Authorization", authHeader);
-        updateReq.setRawHeader("User-Agent",    USER_AGENT);
+        updateReq.setRawHeader("User-Agent",    userAgent());
 
         // ── Step 5: Send the update request to No-IP ─────────────────────────
         auto* updateReply = m_net.get(updateReq);
@@ -185,12 +211,71 @@ void DdnsUpdater::updateNow()
                     qDebug() << "[DDNS] No-IP response:" << response;
 
                     if (response.startsWith("good") || response.startsWith("nochg")) {
-                        // Both are successful — hostname is pointing to the correct IP
+                        // Both mean No-IP accepted it. Note what that does and does
+                        // not establish: the account owns the hostname, the password
+                        // was right, and the stored address is now wanIp. It says
+                        // nothing about what the hostname resolves to, which is a
+                        // separate question with its own answer — see
+                        // verifyHostname().
                         emit updateSucceeded(wanIp, response);
+                        verifyHostname(wanIp);
                     } else {
                         // Any other response is an error — log it for debugging
                         emit updateFailed("No-IP returned: " + response);
                     }
                 });
     });
+}
+
+void DdnsUpdater::verifyHostname(const QString& expectedIp)
+{
+    m_expectedIp = expectedIp;
+
+    // Asynchronous, and with `this` as the receiver so a lookup still in flight when
+    // this object goes away cannot deliver into freed memory.
+    QHostInfo::lookupHost(m_publicHostname, this, &DdnsUpdater::onHostnameResolved);
+}
+
+void DdnsUpdater::onHostnameResolved(const QHostInfo& info)
+{
+    if (info.error() != QHostInfo::NoError) {
+        // Not treated as a mismatch. A resolver that cannot answer right now is an
+        // ordinary transient, and claiming the hostname is misconfigured on the
+        // strength of it would be worse than saying nothing.
+        qDebug() << "[DDNS] Could not resolve" << m_publicHostname << "to check it:"
+                 << info.errorString();
+        return;
+    }
+
+    QStringList resolved;
+    for (const QHostAddress& address : info.addresses()) {
+        if (address.protocol() == QAbstractSocket::IPv4Protocol)
+            resolved << address.toString();
+    }
+
+    if (resolved.isEmpty() || resolved.contains(m_expectedIp)) {
+        qInfo().noquote() << "[DDNS] ✅" << m_publicHostname << "resolves to"
+                          << resolved.join(QStringLiteral(", "));
+        return;
+    }
+
+    // Deliberately long, and it names the configuration rather than only the
+    // symptom. A hostname resolving somewhere else after a successful update has one
+    // overwhelmingly common cause, and somebody looking at this message needs to be
+    // sent to the right page of the right website — not left to work out that "DNS
+    // mismatch" means "you picked the wrong record type two months ago".
+    const QString detail =
+        tr("No-IP accepted the update for %1 and recorded %2, but the name resolves "
+           "to %3 — so every link built from it reaches somewhere else.\n\n"
+           "The usual cause is the hostname being set up as a Web Redirect (or Port 80 "
+           "Redirect) instead of a DNS Host (A) record. A redirect stores the address "
+           "you send and still points the name at No-IP's own servers, which forward "
+           "port 80 to a target typed into their website — so an update can succeed "
+           "for ever while the name never points here.\n\n"
+           "Fix it at no-ip.com: open the hostname and change its type to "
+           "DNS Host (A).")
+            .arg(m_publicHostname, m_expectedIp, resolved.join(QStringLiteral(", ")));
+
+    qWarning().noquote() << "[DDNS] ⚠️" << detail;
+    emit hostnameMismatch(detail);
 }

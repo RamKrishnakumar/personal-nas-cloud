@@ -39,7 +39,20 @@ nestdrive_add_test(thumbnailscanner LIBRARIES nestdrive_media)
 # TLS material and the certificate lifecycle. These are the first tests this code has
 # ever had: until nestdrive_core existed, the loader was compiled only into the
 # application executable and nothing could link it.
-foreach(suite tlsconfig tailscale certrenewer upnp connectioncheck remotemethod)
+#
+# appconfig, settingsdraft, tlsselection and remotediagnostics joined them in v0.7,
+# and three of the four cover code that had just been moved out of the executable for
+# exactly that reason: the certificate choice was inline in MainWindow and wrong, the
+# settings rules did not exist, and the diagnosis was spread across three dialogs
+# that could disagree with each other about the same machine.
+#
+# linkannouncement and smtpclient joined in v0.8. The first is the decision about
+# whether to email the link at all, which is the part with scenarios in it; the
+# second drives the hand-written SMTP client through a scripted server, because Qt
+# has no SMTP client and so the eight-step conversation is ours to get right.
+foreach(suite tlsconfig tlsselection tailscale certrenewer upnp connectioncheck
+              remotemethod remotediagnostics appconfig settingsdraft localaddress
+              linkannouncement smtpclient externalreach safemode)
     nestdrive_add_test(${suite} LIBRARIES nestdrive_core)
 endforeach()
 

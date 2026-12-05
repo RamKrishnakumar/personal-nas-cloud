@@ -1,5 +1,7 @@
 #include "core/Net/Upnp.h"
 
+#include "core/Net/LocalAddress.h"
+
 #include <QDebug>
 #include <QHash>
 #include <QNetworkAccessManager>
@@ -183,6 +185,11 @@ void UpnpClient::setDiscoveryEndpoint(const QHostAddress& address, quint16 port)
     m_discoveryPort    = port;
 }
 
+void UpnpClient::setExpectedGateway(const QHostAddress& gateway)
+{
+    m_expectedGateway = gateway;
+}
+
 void UpnpClient::fail(const QString& reason)
 {
     m_lastError = reason;
@@ -207,8 +214,24 @@ void UpnpClient::discover()
     // describe the same router.
     connect(m_ssdp.get(), &QUdpSocket::readyRead, this, [this]() {
         while (m_ssdp && m_ssdp->hasPendingDatagrams()) {
-            QByteArray datagram(int(m_ssdp->pendingDatagramSize()), Qt::Uninitialized);
-            m_ssdp->readDatagram(datagram.data(), datagram.size());
+            QByteArray   datagram(int(m_ssdp->pendingDatagramSize()), Qt::Uninitialized);
+            QHostAddress from;
+            quint16      fromPort = 0;
+
+            m_ssdp->readDatagram(datagram.data(), datagram.size(), &from, &fromPort);
+
+            // Who answered, before what they said. On a network with a second router
+            // behind the first, the inner one answers whenever the outer has UPnP
+            // switched off, and its answer is about a device that is not in this
+            // machine's path. See setExpectedGateway().
+            if (!isGatewayAnswerTrustworthy(from.toString(),
+                                            m_expectedGateway.toString())) {
+                qDebug().noquote()
+                    << "[UPnP] Ignoring an answer from" << from.toString()
+                    << "— the gateway for this machine is"
+                    << m_expectedGateway.toString();
+                continue;
+            }
 
             const QUrl location = upnp::parseSsdpLocation(datagram);
             if (!location.isValid())
@@ -216,7 +239,33 @@ void UpnpClient::discover()
 
             // Stop listening before fetching, so later replies cannot start a second
             // fetch while this one is in flight.
-            m_ssdp.reset();
+            //
+            // Handed to the event loop rather than destroyed here, and the difference
+            // is the whole of a crash. This lambda runs *inside* the socket's own
+            // readyRead emission, so destroying the socket here deletes the sender
+            // from its own slot and leaves QObject::doActivate() walking a connection
+            // list that no longer exists:
+            //
+            //     Faulting module: Qt6Cored.dll   Exception code: 0xc0000005
+            //     doActivate<0>(QObject*, int, void**)   qobject.cpp:4155
+            //
+            // Nothing of ours appears on the stack, which is what made it expensive to
+            // find. It also only happens when a gateway actually answers: a network
+            // where nothing replies takes the timeout path below, which resets the
+            // socket from a timer and is perfectly safe. So the bug sat here through
+            // two releases and surfaced the day this household's router started
+            // answering SSDP — presenting as "the application crashes on launch".
+            //
+            // disconnect() first, so that datagrams arriving in the turn before the
+            // deletion is processed cannot re-enter this lambda and start a second
+            // fetch. m_ssdp is left null, which the timeout below already reads as
+            // "already answered".
+            if (auto* socket = m_ssdp.release()) {
+                socket->disconnect();
+                socket->close();
+                socket->deleteLater();
+            }
+
             fetchDeviceDescription(location);
             return;
         }

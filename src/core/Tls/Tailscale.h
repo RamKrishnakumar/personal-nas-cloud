@@ -30,6 +30,67 @@ struct TailscaleStatus
 
     /** True when the node is up and carrying both of the above. */
     bool isOnline = false;
+
+    /** False when the CLI could not be run or answered with something unparseable. */
+    bool answered = false;
+
+    /**
+     * `BackendState` verbatim: "Running", "NeedsLogin", "Stopped", "NoState",
+     * "Starting". Kept rather than collapsed into isOnline because the four
+     * not-running states need four different things from the owner, and a window
+     * that says only "offline" sends them to search for which.
+     */
+    QString backendState;
+
+    /**
+     * Whether the tailnet resolves MagicDNS names.
+     *
+     * The field that explains the most common "it works here but no other device can
+     * open it" report. With MagicDNS off the name in the URL does not resolve
+     * anywhere, so the link fails on every other device while the server is listening
+     * perfectly — and nothing in the server's own logs can show it, because no
+     * request ever arrives.
+     */
+    bool magicDnsEnabled = false;
+
+    /** e.g. "tail1234.ts.net". Empty when the tailnet does not report one. */
+    QString magicDnsSuffix;
+
+    /** Other devices on the tailnet, and how many of those are up right now. */
+    int peerCount       = 0;
+    int onlinePeerCount = 0;
+
+    /**
+     * @brief Names this tailnet can be issued certificates for. Empty is meaningful.
+     *
+     * `CertDomains` in the status output, and the direct answer to the question that
+     * used to be guessable only by trying: whether HTTPS certificates have been
+     * enabled for the tailnet. Until this was read, a first run with them disabled
+     * found out by running `tailscale cert` and failing — so the owner's first
+     * experience of the feature was an error message.
+     */
+    QStringList certDomains;
+
+    /**
+     * @brief The node's own health complaints, verbatim.
+     *
+     * `Health` in the status output, and surfaced verbatim rather than paraphrased —
+     * which is the point. These are faults in a component NestDrive does not own and
+     * cannot reason about, so summarising them would mean guessing at their
+     * consequences. A real Windows install produced:
+     *
+     *     "Tailscale failed to set the DNS configuration of your device:
+     *      Access is denied."
+     *
+     * That one is worth fixing and is narrower than it first appears: the service
+     * could not write DNS settings onto its own adapter *here*, so this machine
+     * cannot resolve MagicDNS names — while other devices still resolve this
+     * machine's name through their own client, and peer connectivity and
+     * `tailscale cert` are unaffected. Passing it through unedited is what lets the
+     * owner judge that; a paraphrase in this header would have been one more thing
+     * to be wrong about. See docs/REMOTE-ACCESS.md §4a.
+     */
+    QStringList healthWarnings;
 };
 
 /**

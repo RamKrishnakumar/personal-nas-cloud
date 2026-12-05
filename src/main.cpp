@@ -13,7 +13,11 @@ int main(int argc, char* argv[])
     app.setQuitOnLastWindowClosed(false);   // Keep running in tray when window closed
 
     // Before anything touches QStandardPaths or QSettings — both derive their
-    // locations from the application and organization names.
+    // locations from the application and organization names. That now includes
+    // config.ini, which from v0.7 lives in the per-user data directory rather than
+    // beside the executable: calling this late would put the settings somewhere
+    // named after the executable instead, which differs between a development build
+    // and an installed one.
     app::configureApplicationMetadata();
 
     // Set on the application rather than per-window, so every window, dialog and
