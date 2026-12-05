@@ -86,6 +86,18 @@ reporting history.
 
 `.github/workflows/release.yml`. Nothing else triggers it.
 
+`release.yml` runs in two modes, and the difference is the whole design:
+
+| Trigger | Builds packages | Publishes |
+|---|---|---|
+| Pull request into `production` | yes | **no** |
+| Push to `production` (the merge) | yes | yes |
+| `workflow_dispatch` on `production` | yes | yes |
+
+So a pull request proves the thing packages on all three platforms before it is
+allowed in, and the merge is what ships. Everything else is refused by the `version`
+job.
+
 | Platform | Artifact | Built with |
 |---|---|---|
 | Windows 10/11 x64 | `NestDrive-<version>-windows-x64.exe` (NSIS installer) and `.zip` (portable) | `windeployqt` via `cmake --install`, then CPack |
@@ -101,20 +113,63 @@ previous tag.
 the wrong branch from a dropdown. So:
 
 1. `on.push.branches` lists only `production` — no other push can start the workflow.
-2. The `version` job **fails** if `github.ref` is not `refs/heads/production`. This
-   matters because `workflow_dispatch` lets you run a workflow against any branch, so
-   trigger filtering alone is not enough.
+2. The `version` job **fails** unless this is a push to `production`, a pull request
+   whose *base* is `production`, or a dispatch on `production`. `workflow_dispatch`
+   can be aimed at any branch, so trigger filtering alone is not enough. Note it has
+   to read `github.base_ref` for the pull-request case: on a PR `github.ref` is
+   `refs/pull/N/merge`, so comparing it would reject every PR.
 3. Every other job `needs: version`, so that refusal stops the whole run.
+4. The `publish` job additionally requires `event_name == 'push'`. This is what lets
+   a pull request build and verify the packages while being structurally unable to
+   release them.
 
 Only the final `publish` job can write to the repository, and its permission is scoped
 to `contents: write` — enough to create a release, nothing else.
 
-### The version is in one place
+### The version is calculated, not written down
 
-`project(MyNAS VERSION 0.6.0 ...)` in `CMakeLists.txt`. The workflow greps that line.
+Nobody edits a version number. `scripts/next-version.sh` takes the last `v*` tag as
+the baseline and reads the Conventional Commits since it:
 
-Releasing is therefore: **bump that number, merge to `production`.** There is no
-version to type into a web form, so the tag cannot disagree with the binary.
+| Commit | Effect | Example |
+|---|---|---|
+| `feat:` | minor | 0.6.0 → 0.7.0 |
+| `fix:` `perf:` | patch | 0.6.0 → 0.6.1 |
+| `feat!:` or a `BREAKING CHANGE:` footer | major — **but see below** | 1.2.0 → 2.0.0 |
+| `chore:` `docs:` `ci:` `refactor:` `test:` `style:` `build:` | none | |
+
+**Below 1.0 a breaking change bumps the minor, not the major.** `0.x` means the
+interface is not being promised yet, and letting one `feat!:` jump straight to 1.0.0
+would announce a stability nobody decided on.
+
+**Commits with nothing conventional to go on still produce a patch.** Not every commit
+in this repository is written in conventional form — *"fix the path to the
+application"* reads like a fix and parses as nothing — and a release that reused the
+published version would overwrite the existing one instead of making a new one.
+
+### Why there is nothing to merge back
+
+The version lives in **tags**, and a tag belongs to a commit rather than to a branch.
+Every branch containing the commit therefore already agrees about the version, with no
+synchronising step at all.
+
+Had the number stayed in `CMakeLists.txt` it would have to be edited, committed to
+`production`, and then merged into `main` and `develop` to stop them disagreeing —
+pushes to protected branches, from a workflow, racing whatever else is in flight. That
+whole mechanism is not automated here; it is **deleted**.
+
+`CMakeLists.txt` takes the version from, in order:
+
+1. `-DNESTDRIVE_VERSION=X.Y.Z`, which the release workflow passes. The build has to be
+   told, because the tag for the version being built does not exist yet — it is
+   created only once publishing succeeds, which is what makes the number conditional
+   on a successful deploy.
+2. `git describe --tags`, so any ordinary clone — including one opened in Qt Creator —
+   reports the release it descends from.
+3. `NESTDRIVE_FALLBACK_VERSION`, for a source download with no `.git`. A floor, not a
+   statement about what is released.
+
+Releasing is therefore: **merge to `production`.** Nothing else.
 
 ---
 
@@ -131,51 +186,120 @@ git checkout -b production
 git push -u origin production
 ```
 
-### b. Let the release job create releases
+### b. Turn on squash merging — the rest depends on it
+
+**Settings → General → Pull Requests:**
+
+- Tick **Allow squash merging**, and set *Default commit message* to
+  **"Pull request title"**.
+- Untick **Allow merge commits** and **Allow rebase merging**.
+
+This is not a style preference, it is what makes the version calculation and the
+release notes work. Both read commit subjects. A merge commit contributes
+`Merge pull request #7 from …`, which has no conventional type, so a pull request full
+of good work can land as a change the tooling has no opinion about — no version bump,
+and a release note that says nothing.
+
+Squashing collapses each pull request into one commit whose subject is the title the
+**PR title** check already validated. One deliberate sentence per change, instead of
+six work-in-progress commits.
+
+Leaving merge commits enabled is the failure mode worth guarding against, because
+nothing breaks loudly: the release simply comes out as a patch with an empty-looking
+changelog, and the cause is three settings away from where you are looking.
+
+### c. Let the release job create releases
 
 **Settings → Actions → General → Workflow permissions** → *Read and write
 permissions*. Without it, `gh release create` fails with a 403 after all three builds
 have already run, which is a slow way to find out.
 
-### c. Require the checks to pass
+### d. Require the checks to pass
 
-**Settings → Branches → Add branch ruleset**, targeting `main`, `develop` and
-`production`. Require a pull request, and require these status checks:
+Two rulesets, because the two branch kinds need different checks. **A check can only
+be required on a branch where the workflow producing it actually runs** — require one
+that cannot report and the pull request waits for it forever.
+
+**Ruleset 1 — targeting `main` and `develop`.** Require a pull request, and:
 
 ```
+Pull request title
 Secrets and hygiene
 Linux · x86_64 · GCC
 Windows · x64 · MSVC
 macOS · Apple Silicon · Clang
 ```
 
-Do **not** add *Compiler warnings* — it is advisory and marked
-`continue-on-error`, so it reports success regardless and would only add noise.
+**Ruleset 2 — targeting `production`.** The same four, plus the packaging jobs,
+because the point of the production branch is that it ships:
+
+```
+Pull request title
+Secrets and hygiene
+Linux · x86_64 · GCC
+Windows · x64 · MSVC
+macOS · Apple Silicon · Clang
+Read version
+Windows installer
+macOS disk image
+Linux AppImage
+```
+
+Those last four come from `release.yml`, which runs on a pull request into
+`production` as well as on the push that merges it — that is why they can be required
+here and nowhere else.
+
+**Never require these two:**
+
+| Check | Why not |
+|---|---|
+| *Compiler warnings* | Advisory, `continue-on-error: true`. Reports success regardless, so requiring it protects nothing. |
+| *Publish the release* | Skipped on pull requests by design. A skipped job reports as **skipped**, not success, so requiring it deadlocks the PR permanently. |
 
 The check names come from each job's `name:`. Change one in the workflow and the
 ruleset silently stops matching, which looks like protection and is not.
+
+> **If a check sits at "Expected — Waiting for status to be reported" forever**, it is
+> required on a branch where its workflow does not run. That is not a stuck runner and
+> re-running will not clear it; either the trigger has to be widened or the
+> requirement removed.
 
 ---
 
 ## 4. Cutting a release
 
-```sh
-# 1. Bump the version in CMakeLists.txt, e.g. 0.6.0 → 0.6.1
-# 2. Commit it on main
-git commit -am "chore: release 0.6.1"
-git push
+Open a pull request from `main` into `production` and merge it. That is the whole
+procedure — there is no version to decide and no file to edit.
 
-# 3. Merge main into production
-git checkout production
-git merge --ff-only main
-git push
+The pull request builds all three packages without publishing anything, so the
+required checks tell you it packages before it is merged. Merging then publishes, and
+only then is the tag created.
+
+**To know what the version will be before you merge**, read it off the run: the
+`Read version` job writes the previous and next numbers to the workflow summary, with
+the reasoning. Or ask locally:
+
+```sh
+sh scripts/next-version.sh --explain
 ```
 
-That push builds all three packages and publishes them as release `v0.6.1`.
+which prints its verdict on every commit it considered, including the ones it ignored.
 
-Re-running on the same version replaces the files on the existing release rather than
-failing, so a release that broke on one platform can be fixed and re-run without
-inventing a version number nobody asked for.
+### Controlling the number
+
+Through the commit messages, which is the point. If a release should be a minor rather
+than a patch, the work needs a `feat:` commit in it; if a `fix:` is really a feature,
+say so when committing rather than correcting a version afterwards.
+
+### Re-running a failed release
+
+`workflow_dispatch` on `production`. Because the version comes from the tags, a run
+that failed before publishing left no tag behind, so the recalculated version is the
+same one — the re-run is genuinely a retry rather than a new number.
+
+If a run failed *after* publishing, the tag exists and the next calculation moves past
+it. Uploading to the existing release is still handled (`--clobber`), so a partial
+release can be completed by hand without inventing a version nobody asked for.
 
 ---
 
@@ -187,7 +311,7 @@ this is worth being plain about rather than discovering through a support questi
 | Platform | What the user sees | How they get past it |
 |---|---|---|
 | Windows | SmartScreen: "Windows protected your PC" | **More info → Run anyway** |
-| macOS | "cannot be opened because the developer cannot be verified" | **Right-click → Open**, once |
+| macOS | "is not verified", offering only **Move to Bin** | **System Settings → Privacy & Security → Open Anyway** |
 | Linux | nothing — AppImages are not gatekept | `chmod +x` and run |
 
 There is one signature in the pipeline, and it is doing a different job. The macOS
@@ -195,6 +319,13 @@ build runs `codesign --sign -`, an **ad-hoc** signature that proves nothing abou
 built it. It is there because on Apple Silicon the kernel refuses to execute an arm64
 binary with no valid signature at all. It has to run *after* `macdeployqt`, which
 rewrites every rpath in the bundle and invalidates whatever the linker left behind.
+
+**The right-click → Open workaround no longer exists.** It was documented here and in
+the README and it was wrong: Apple removed that path for unsigned applications in
+macOS 15, and on macOS 26 the first dialog offers only *Move to Bin*. The route now is
+**System Settings → Privacy & Security → Open Anyway**, which appears only after the
+launch has been refused once. Anyone told to right-click will conclude the download is
+broken, so this correction matters more than it looks.
 
 Removing the warnings entirely costs money and is not a code change:
 
@@ -243,6 +374,25 @@ The likeliest places:
 - **ffmpeg is not bundled.** It is a large dependency with licensing that varies by
   build configuration, and only video features need it — everything else works without
   it. `config.ini.example` documents installing it per platform.
+- **The Linux AppImage carries only the SQLite driver.** Qt ships MySQL, PostgreSQL,
+  ODBC, Oracle, Firebird and Mimer drivers alongside it, each linking a client library
+  for a server this application never speaks to — `src/db/Database.cpp` only ever
+  calls `addDatabase("QSQLITE")`. They are pruned before packaging, which is also the
+  only way linuxdeploy completes: it treats any plugin's missing dependency as fatal.
+- **The Linux AppImage has no TIFF support.** Qt 6.10's prebuilt Linux binaries are
+  built on Ubuntu 22.04 and its TIFF plugin links `libtiff.so.5`; `ubuntu-latest` is
+  24.04, which ships `libtiff.so.6` and has no `libtiff5` package at all. The plugin
+  is removed before packaging, because a missing dependency is fatal to linuxdeploy.
+
+  TIFF photos still list, download and open normally — only the thumbnail is missing,
+  by the same path a machine without ffmpeg takes for video.
+
+  The alternatives were both worse. Pinning `ubuntu-22.04` works today and fails
+  outright the day GitHub retires the label. Symlinking `libtiff.so.5` to `.so.6`
+  would load a plugin against an ABI it was not built for, trading a build failure
+  for a crash in front of a user. If TIFF thumbnails become worth having on Linux,
+  the real fix is building Qt from source against 24.04, which is a much larger
+  undertaking than the feature justifies.
 - **`cert.pem` and `key.pem` are not packaged.** Shipping one private key to every
   downloader would mean every install shared it, which is worse than no certificate
   because it looks like encryption and is not. A fresh install serves plain HTTP on
@@ -362,16 +512,82 @@ asserts the **Qt runtime** landed, not just the binary. Matched by substring, si
 whether Qt arrives as `QtCore.framework` or `libQt6Core.6.dylib` is a property of the
 Qt build and not something this project should assert a spelling for.
 
+### f. The Linux package would not assemble — Qt plugins for software nobody installed
+
+Found by the first `production` run, in `release.yml` rather than in `ci.yml` —
+`ci.yml` stops at `cmake --install`, and this only happens when linuxdeploy walks the
+Qt plugin tree. **linuxdeploy's Qt plugin deploys every plugin in a module's
+directory and treats any one missing dependency as fatal to the whole run.**
+
+`libqtiff.so` wants `libtiff.so.5`; `ubuntu-latest` has `.so.6` and packages no
+`libtiff5`. See §6 for that one, which is a genuine feature loss.
+
+**The first fix was too narrow, and that is the lesson.** It deleted `libqtiff.so` and
+nothing else — a fix for the failure in front of it rather than for the reason the
+failure existed. The next run failed on `libqsqlmysql.so` wanting
+`libmysqlclient.so.21`, and behind that sat the PostgreSQL, ODBC, Oracle, Firebird and
+Mimer drivers with exactly the same problem each. One CI round per driver is not a
+strategy; the second attempt would have been the first of six.
+
+The general shape, once stated, answers all of them at once: **Qt ships plugins for
+software that is not installed and that this application would never speak to.**
+`src/db/Database.cpp` only ever calls `addDatabase("QSQLITE")` — there is no code path
+to any other backend — so every other driver is pruned before deployment. That is not
+a workaround; a MySQL client library in the package would be weight that could never
+be used.
+
+Worth separating the two cases, because they are not the same kind of thing:
+
+| Removed | Why | Cost |
+|---|---|---|
+| Every SQL driver but SQLite | The application cannot use them | none |
+| `libqtiff.so` | Its dependency is unavailable on 24.04 | TIFF thumbnails |
+
+The step now prints the plugin set that survives, so a future missing dependency can
+be read against what was actually offered instead of guessed at.
+
+The same log also showed a mistake of mine that had been silently doing nothing:
+
+```
+WARNING: Using deprecated EXTRA_QT_PLUGINS env var (renamed to EXTRA_QT_MODULES)
+Found Qt modules: core dbus gui network sql widgets
+Extra Qt modules:
+```
+
+`EXTRA_QT_PLUGINS="sqldrivers;imageformats"` was wrong twice: the variable had been
+renamed, and it takes Qt *module* names, not plugin directory names. It resolved to
+nothing — and it had never been needed, because the plugin reads the modules off the
+binary and `sqldrivers` comes with `sql`, `imageformats` with `gui`. Naming them again
+created something to get wrong and nothing to gain. Removed.
+
+**Two checks were added as a result**, because the thing that nearly shipped here was
+not the TIFF plugin but the absence of any test that the package works:
+
+- a static assertion that the platform, SQLite and WebP plugins are in the AppDir
+- a **smoke test that actually runs the AppImage** under `xvfb` and requires it to
+  still be alive twelve seconds later
+
+`xvfb` rather than `QT_QPA_PLATFORM=offscreen` is deliberate. Offscreen skips the
+`xcb` platform plugin, which is the single most likely thing to be missing a
+dependency — so an offscreen run would happily pass a package no real desktop could
+start.
 ### The pattern
 
-Four of the five are the same mistake in different clothes: **code that is correct
+Four of the six are the same mistake in different clothes: **code that is correct
 assumed its environment was the only environment.** A path form, an installed plugin,
-an available header, a default that depends on a call the project never makes.
+an available header, a shared library's soname.
 
-The fifth, (e), is a different and more uncomfortable lesson: **a gate that only
-checks for the thing it expects to find will pass a build that is missing everything
-else.** It is worth asking of any new check what a broken result would look like, and
-whether the check could tell the difference.
+The other two, (e) and (f), are a different and more uncomfortable lesson: **a gate
+that only checks for the thing it expects to find will pass a build that is missing
+everything else.** Both were caught by a human reading a log, not by a check — (e)
+because the install step emitted a note and exited 0, (f) because a deprecated
+environment variable had been doing nothing for weeks and said so in a line nobody
+had read.
+
+So it is worth asking of any new check what a *broken* result would look like, and
+whether the check could tell the difference. That question is what produced the
+AppImage smoke test, which is the only thing in either workflow that proves the
+product runs rather than that it assembled.
 
 Together with §7's Tailscale case, the rule generalises:
 
@@ -379,6 +595,7 @@ Together with §7's Tailscale case, the rule generalises:
 > to expect, or it is measuring the machine rather than the code.
 
 And the corollary, which is the one that costs real time: **when CI and a developer
-machine disagree, neither is automatically right.** Twice here the developer machine
-was wrong (b and e); twice CI was testing something the author never intended to
-assert (c and d).
+machine disagree, neither is automatically right.** Three times here the developer
+machine was wrong (b, e and f); twice CI was testing something the author never
+intended to assert (c and d).
+
