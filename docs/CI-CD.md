@@ -186,27 +186,61 @@ git checkout -b production
 git push -u origin production
 ```
 
-### b. Turn on squash merging — the rest depends on it
+### b. Merge method — squash into `main`, merge commit into `production`
+
+The two merges in this repository need **different** methods, and getting either one
+wrong costs a version bump silently. So the repository allows both, and a ruleset per
+branch permits only the right one.
 
 **Settings → General → Pull Requests:**
 
 - Tick **Allow squash merging**, and set *Default commit message* to
   **"Pull request title"**.
-- Untick **Allow merge commits** and **Allow rebase merging**.
+- Tick **Allow merge commits**.
+- Untick **Allow rebase merging**.
 
-This is not a style preference, it is what makes the version calculation and the
-release notes work. Both read commit subjects. A merge commit contributes
-`Merge pull request #7 from …`, which has no conventional type, so a pull request full
-of good work can land as a change the tooling has no opinion about — no version bump,
-and a release note that says nothing.
+Then restrict them per branch, in the rulesets from §3d — under *Require a pull
+request before merging* → **Allowed merge methods**:
 
-Squashing collapses each pull request into one commit whose subject is the title the
-**PR title** check already validated. One deliberate sentence per change, instead of
-six work-in-progress commits.
+| Ruleset | Allowed method | Why |
+|---|---|---|
+| `main`, `develop` | **Squash** only | the PR title becomes the one commit subject |
+| `production` | **Merge commit** only | the release's own commits must stay in the history |
 
-Leaving merge commits enabled is the failure mode worth guarding against, because
-nothing breaks loudly: the release simply comes out as a patch with an empty-looking
-changelog, and the cause is three settings away from where you are looking.
+#### Why squash into `main`
+
+`scripts/next-version.sh` reads commit subjects with `git log --no-merges`, so a merge
+commit's own `Merge pull request #7 from …` is skipped — that part is handled. The
+risk is what gets counted *instead*: merging a feature branch without squashing puts
+its individual commits in the range on their own account, and those are
+work-in-progress subjects nobody validated. Six commits reading "wip" and "fix typo"
+contribute nothing bumpable, and the release comes out as a patch.
+
+Squashing collapses the pull request into one commit whose subject is the title the
+**PR title** check already validated. One deliberate sentence per change.
+
+#### Why a merge commit into `production`
+
+This is the case the repository-wide "squash only" advice used to get wrong, and it is
+worth being precise about because the failure is invisible.
+
+Squashing `main` into `production` creates **one new commit** there, whose subject is
+the release pull request's title — something like `chore(release): publish …`. The
+`feat:` commit that `main` carries is not an ancestor of that new commit, so it is not
+in `last_tag..HEAD` at all. The version calculation then finds nothing bumpable and
+falls back to a patch, which is its documented behaviour for exactly this situation.
+
+A minor release silently ships as a patch, and the release notes come out empty.
+
+A merge commit keeps `main`'s commits in `production`'s history. The merge itself is
+skipped by `--no-merges`, the commits it brought in are counted, and the `feat:`
+subject produces the minor bump it should.
+
+#### The failure mode in one line
+
+Neither mistake breaks loudly. The release simply comes out as a patch with an
+empty-looking changelog, and the cause is three settings away from where you are
+looking.
 
 ### c. Let the release job create releases
 
