@@ -140,11 +140,64 @@ jobs:
 
       # CPack runs the install rules, which run windeployqt, so the packaged tree
       # carries the Qt DLLs and plugin set chosen by the toolchain that built it.
+      # Before cpack, because the failure it catches is one cpack reports only as
+      # "Problem running NSIS command" with the reason in a file inside the build
+      # tree. Cheap, and it has already caught a failed release once: see the note
+      # above CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS in CMakeLists.txt.
+      - name: Check the NSIS fragments survive CPack's round trip
+        shell: bash
+        run: cmake -DCONFIG=build/CPackConfig.cmake -P scripts/check-nsis-escapes.cmake
+
       - name: Package
         shell: bash
         run: |
           cd build
-          cpack -G "NSIS;ZIP"
+
+          # CPack's own failure message names a log file and stops. That log is
+          # inside the build tree, which nobody can reach after the job ends, so a
+          # makensis error used to arrive as "Problem running NSIS command" and
+          # nothing else — the actual error, and the line of the generated script it
+          # is about, were both discarded with the runner.
+          if cpack -G "NSIS;ZIP"; then
+            echo "Packaged."
+          else
+            status=$?
+            echo "::error::CPack failed. The NSIS output follows."
+
+            for log in _CPack_Packages/*/NSIS/NSISOutput.log; do
+              [ -f "$log" ] || continue
+
+              echo "::group::$log"
+              cat "$log"
+              echo "::endgroup::"
+
+              # The last few lines again in the job summary, which is visible
+              # without opening the log at all. makensis puts its error last.
+              {
+                echo "### NSIS failed"
+                echo ""
+                echo '```'
+                tail -n 30 "$log"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            done
+
+            # Numbered, because a makensis error cites a line in this file and
+            # nothing else will tell you what is on it.
+            for nsi in _CPack_Packages/*/NSIS/project.nsi; do
+              [ -f "$nsi" ] || continue
+
+              echo "::group::$nsi (generated)"
+              cat -n "$nsi"
+              echo "::endgroup::"
+            done
+
+            # Defaulted, so a step that reached this branch can never report
+            # success — a release that silently published nothing would be worse
+            # than one that failed.
+            exit "${status:-1}"
+          fi
+
           mkdir -p ../out
           cp NestDrive-${VERSION}-windows-x64.exe ../out/
           cp NestDrive-${VERSION}-windows-x64.zip ../out/

@@ -703,8 +703,28 @@ set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
 #
 # ── Two constraints on how this is written ───────────────────────────────────
 #
-# 1. A CMake bracket argument, [[ ]], so NSIS's own escapes — `$\n` for a newline —
-#    reach the script intact instead of being interpreted by CMake on the way past.
+# 1. A CMake bracket argument, [[ ]], so nothing here is interpreted on the way into
+#    the variable.
+#
+#    That is necessary and *not* sufficient, which is the part that cost a failed
+#    release. The value travels through CMake twice: once into CPackConfig.cmake, and
+#    again when `cpack` re-reads that file as CMake. The bracket argument only covers
+#    the first trip. On the second, the value is an ordinary quoted argument, so CMake
+#    applies quoted-argument escapes to it — and `\n` is one of them.
+#
+#    So an NSIS newline written the obvious way, `$\n`, arrives in CPackConfig.cmake
+#    intact and is then turned into a `$` followed by a real line break before makensis
+#    ever sees it. NSIS strings cannot span lines, so the MessageBox below came out
+#    split across five of them and the installer failed to compile with
+#    "Problem running NSIS command" and the reason only in NSISOutput.log.
+#
+#    It is written `$\\n` here for that reason: CPackConfig.cmake then holds `$\\n`,
+#    cpack's re-read collapses `\\` to `\`, and makensis receives `$\n`.
+#
+#    The same applies to every CMake escape — `\\`, `\"`, `\t`, `\;`, `\$` and a
+#    backslash before a newline. Any backslash added to these blocks has to be
+#    doubled. Checked by scripts/check-nsis-escapes.cmake, which performs the same
+#    round trip and fails the build if an escape does not survive it.
 #
 # 2. NSIS single-quoted strings only, never double quotes, and no backslash line
 #    continuations. Both of those are the awkward part, and neither is a style
@@ -729,7 +749,7 @@ set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS [[
   nsExec::ExecToLog 'taskkill /IM MyNAS.exe'
   Pop $0
   StrCmp $0 '0' 0 nestdrive_not_running
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION 'NestDrive is still running and has to close before it can be replaced.$\n$\nLook for it in the notification area if its window is already shut.$\n$\nAny transfer in progress will stop.' /SD IDOK IDOK nestdrive_stop
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION 'NestDrive is still running and has to close before it can be replaced.$\\n$\\nLook for it in the notification area if its window is already shut.$\\n$\\nAny transfer in progress will stop.' /SD IDOK IDOK nestdrive_stop
     Abort 'Installation cancelled: NestDrive is still running.'
   nestdrive_stop:
     ; The graceful request above sends the window a close message, which the tray
