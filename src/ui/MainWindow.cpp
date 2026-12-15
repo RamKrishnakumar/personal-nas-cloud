@@ -234,6 +234,24 @@ MainWindow::MainWindow(db::Database* database, QWidget* parent)
         }
     });
 
+    // The counterpart, and the reason it exists: without it the warning above stayed
+    // for the rest of the session after the cause had gone. Somebody who went to
+    // no-ip.com, fixed the hostname and came back saw exactly the same message, with
+    // nothing to tell them whether they had succeeded.
+    connect(m_ddnsUpdater, &DdnsUpdater::hostnameResolved, this,
+            [this](const QString& hostname, const QString& address) {
+        if (m_ddnsNote.isEmpty())
+            return;
+
+        m_ddnsNote.clear();
+        qInfo().noquote() << "[DDNS] ✅" << hostname << "now resolves to" << address
+                          << "— clearing the earlier warning.";
+
+        // Rebuilt rather than merely hidden, so whatever the banner would ordinarily
+        // be saying about this method comes back instead of a blank strip.
+        updateRemoteUi();
+    });
+
     // ── Thumbnails ────────────────────────────────────────────────────────────
     // Before the store, which is what passes the extractor on to the cache. Looks
     // beside the application and then on PATH when the config key is empty, which it

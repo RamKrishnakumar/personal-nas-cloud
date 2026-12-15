@@ -262,6 +262,13 @@ add_library(nestdrive_core STATIC
     src/core/Remote/RemoteDiagnostics.h
     src/core/Remote/RemoteDiagnostics.cpp
 
+    # Whether a DDNS update is worth sending. Here rather than inside DdnsUpdater,
+    # which lives in the executable and so had no test: an equality check buried in a
+    # network callback suppressed every retry after a failure, and the hostname stayed
+    # eleven days stale while the log reported it as unchanged.
+    src/core/Remote/DdnsPush.h
+    src/core/Remote/DdnsPush.cpp
+
     # Telling the owner the link, when it is a link that works from outside.
     src/core/Notify/LinkAnnouncement.h
     src/core/Notify/LinkAnnouncement.cpp

@@ -59,7 +59,8 @@ nestdrive_add_test(thumbnailscanner LIBRARIES nestdrive_media)
 # that no amount of testing the decision would catch.
 foreach(suite tlsconfig tlsselection tailscale certrenewer upnp connectioncheck
               remotemethod remotediagnostics appconfig settingsdraft localaddress
-              linkannouncement smtpclient externalreach safemode logformat logger)
+              linkannouncement smtpclient externalreach safemode logformat logger
+              ddnspush)
     nestdrive_add_test(${suite} LIBRARIES nestdrive_core)
 endforeach()
 
