@@ -271,9 +271,35 @@ Your settings and credentials are stored in a file called `config.ini`:
 hand — everything in it can be changed in Settings — but it is the file to copy if
 you want a backup. It contains your passwords, so keep it private.
 
+### The log file
+
+NestDrive keeps a log of what it did — when the server started, which address it
+found, what No-IP replied, whether a certificate loaded. It lives in a `logs` folder
+beside `config.ini`, and **Settings → Advanced** shows the exact path there too.
+
+Two buttons beside it:
+
+- **View recent log** shows the last 200 lines, with a button to copy them. This is
+  the thing to send if you are reporting a problem.
+- **Open log folder** opens it in Explorer or Finder.
+
+The log is capped at three files of 2 MB, so it can never take more than 6 MB however
+long NestDrive runs. Passwords are removed before anything is written, so the file is
+safe to share — but read it before sending it to a stranger, as it does contain your
+network's addresses and your hostname.
+
+If you are reproducing a problem for a bug report, switch on **Record every request as
+well (verbose)** first. Leave it off the rest of the time: with it off the log records
+what the server did, and with it on it records every file anyone opened, which buries
+the former in the latter.
+
 ---
 
 ## 8. If something is not working
+
+Before working through these: **Settings → Advanced → View recent log**. Most of the
+problems below name themselves in there, and the line that explains a failure is
+usually within the last twenty.
 
 ### The link works at home but not from outside
 

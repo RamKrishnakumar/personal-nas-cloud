@@ -61,6 +61,22 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
+
+# ── Source locations in warnings ─────────────────────────────────────────────
+# Qt records the file and line behind a qWarning() only when this is defined, and
+# defines it itself only in a debug build. Without it every warning in a Release
+# build reaches core::Logger with no source location, which removes the first thing
+# anybody asks for when reading the last lines before a crash.
+#
+# Directory scope rather than on a target, because the macro has to be set where the
+# logging *calls* are compiled, not where the handler is — and nestdrive_http and
+# nestdrive_db do not link nestdrive_core, so propagating it from there would record
+# locations for some libraries and silently omit them for others. A gap that looks
+# like information is worse than no information.
+#
+# Costs the __FILE__ strings in the binary, a few tens of kilobytes.
+add_compile_definitions(QT_MESSAGELOGCONTEXT)
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
@@ -251,6 +267,15 @@ add_library(nestdrive_core STATIC
     src/core/Notify/LinkAnnouncement.cpp
     src/core/Notify/SmtpClient.h
     src/core/Notify/SmtpClient.cpp
+
+    # Making an installed build able to answer questions about itself. Before this,
+    # every qInfo() and qWarning() in the project was formatted and then discarded:
+    # a GUI build on Windows sends them to OutputDebugString and a macOS bundle
+    # launched from Finder sends them to a stdout nobody is reading.
+    src/core/Diagnostics/LogFormat.h
+    src/core/Diagnostics/LogFormat.cpp
+    src/core/Diagnostics/Logger.h
+    src/core/Diagnostics/Logger.cpp
 )
 
 # CertRenewer, UpnpClient, ConnectionCheck, ListenerProbe and SmtpClient are QObjects

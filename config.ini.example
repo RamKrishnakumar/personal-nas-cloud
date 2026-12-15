@@ -306,6 +306,20 @@ lastAnnouncedAddress=
 ; from the library.
 ;reachServiceUrl=
 
+; ── Diagnostics ──────────────────────────────────────────────────────────────
+;
+; Whether to record debug-level messages as well, which includes a line for every
+; HTTP request. Off by default, and worth leaving off except while reproducing a
+; problem: with it off the log records what the server did — starting, stopping,
+; address changes, certificate and No-IP results — and nothing per request.
+;
+; The log itself is always written, whatever this says. It lives in a "logs" folder
+; beside this file, is capped at three files of 2 MB, and has credentials stripped
+; out of it before anything reaches the disk. Settings → Advanced shows the path and
+; can display the last 200 lines without leaving the application.
+[Diagnostics]
+;verbose=false
+
 ; ── Written by NestDrive, not by you ─────────────────────────────────────────
 ;
 ; How the last run ended, so that an application crashing during startup can be

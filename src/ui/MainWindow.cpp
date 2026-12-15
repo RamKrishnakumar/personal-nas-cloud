@@ -40,6 +40,7 @@
 #include "ui/SettingsDialog.h"          // Everything that used to need config.ini
 #include "ui/HelpDialog.h"              // The user guide, compiled into the binary
 
+#include "core/Diagnostics/Logger.h"    // Log detail, and the path for the viewer
 #include "core/Tls/TlsSelection.h"      // Which certificate to start with
 
 namespace {
@@ -119,6 +120,19 @@ MainWindow::MainWindow(db::Database* database, QWidget* parent)
     , m_fileServer(new FileServer(this))     // Create file server — 'this' = Qt parent (auto memory managed)
     , m_ddnsUpdater(new DdnsUpdater(this))   // Create DDNS updater — 'this' = Qt parent (auto memory managed)
 {
+    // ── Log detail ────────────────────────────────────────────────────────────
+    // main() starts the logger before this window exists, because everything between
+    // the two can warn and those warnings are worth keeping. It starts at Normal,
+    // since the owner's preference lives in config.ini and this is the first point at
+    // which config.ini has been read. Nothing is lost by the ordering: the lines
+    // before here are all qInfo or qWarning, which are recorded at either detail.
+    core::Logger::instance().setDetail(m_config.verboseDiagnostics()
+                                           ? core::LogDetail::Verbose
+                                           : core::LogDetail::Normal);
+
+    if (m_config.verboseDiagnostics())
+        qInfo() << "[Log] Verbose diagnostics are on — every request will be recorded.";
+
     // ── Crash bookkeeping ─────────────────────────────────────────────────────
     // First, before anything that could itself crash, because the whole point is to
     // have recorded the attempt by the time it does.
@@ -1391,6 +1405,20 @@ void MainWindow::applySettings(const core::SettingsDraft& before,
     }
 
     // ── Applied live ──────────────────────────────────────────────────────────
+    // Before anything else that might log, and live rather than at the next launch:
+    // the reason to turn this on is to reproduce something, and being told to restart
+    // first means reproducing it twice.
+    if (before.verboseDiagnostics != after.verboseDiagnostics) {
+        core::Logger::instance().setDetail(after.verboseDiagnostics
+                                               ? core::LogDetail::Verbose
+                                               : core::LogDetail::Normal);
+
+        qInfo().noquote() << "[Log] Verbose diagnostics"
+                          << (after.verboseDiagnostics ? "on — every request will be "
+                                                         "recorded."
+                                                       : "off.");
+    }
+
     // The router holds the storage root by reference, so a change takes effect on
     // the next request with nothing to restart.
     if (before.nasRoot != after.nasRoot) {

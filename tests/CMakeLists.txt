@@ -50,9 +50,16 @@ nestdrive_add_test(thumbnailscanner LIBRARIES nestdrive_media)
 # whether to email the link at all, which is the part with scenarios in it; the
 # second drives the hand-written SMTP client through a scripted server, because Qt
 # has no SMTP client and so the eight-step conversation is ours to get right.
+#
+# logformat and logger joined in v0.9, covering the subsystem that exists because
+# none of the logging in this project reached a file anybody could open. The first is
+# the pure half — level filtering, redaction, line layout, the rotation threshold —
+# and the second drives the real sink against a temporary directory, because
+# rotation renaming files out from under an open handle is a Windows-specific failure
+# that no amount of testing the decision would catch.
 foreach(suite tlsconfig tlsselection tailscale certrenewer upnp connectioncheck
               remotemethod remotediagnostics appconfig settingsdraft localaddress
-              linkannouncement smtpclient externalreach safemode)
+              linkannouncement smtpclient externalreach safemode logformat logger)
     nestdrive_add_test(${suite} LIBRARIES nestdrive_core)
 endforeach()
 

@@ -35,6 +35,8 @@ SettingsDraft SettingsDraft::fromConfig(const AppConfig& config)
     draft.keyPath         = config.keyPath();
     draft.upnpPortForward = config.upnpPortForward();
 
+    draft.verboseDiagnostics = config.verboseDiagnostics();
+
     draft.emailNotifications = config.emailNotifications();
     draft.emailRecipient     = config.emailRecipient();
     draft.smtpHost           = config.smtpHost();
@@ -80,6 +82,8 @@ void SettingsDraft::applyTo(AppConfig& config) const
     config.setCertPath(certPath);
     config.setKeyPath(keyPath);
     config.setUpnpPortForward(upnpPortForward);
+
+    config.setVerboseDiagnostics(verboseDiagnostics);
 
     config.setEmailNotifications(emailNotifications);
     config.setEmailRecipient(emailRecipient);

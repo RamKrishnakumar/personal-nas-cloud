@@ -430,6 +430,20 @@ void AppConfig::setUncleanStartCount(int value)
     m_settings.setValue("State/uncleanStarts", qMax(0, value));
 }
 
+bool AppConfig::verboseDiagnostics() const
+{
+    // Off by default, and that default is what keeps the log cheap: with it off,
+    // core::shouldRecord() drops every qDebug, which is where per-request logging
+    // lives. See core::Logger for why that one decision removes the need for an
+    // asynchronous writer.
+    return m_settings.value("Diagnostics/verbose", false).toBool();
+}
+
+void AppConfig::setVerboseDiagnostics(bool value)
+{
+    m_settings.setValue("Diagnostics/verbose", value);
+}
+
 QString AppConfig::reachServiceUrl() const
 {
     // Empty is the normal value, and means "whatever the build defaults to" — see

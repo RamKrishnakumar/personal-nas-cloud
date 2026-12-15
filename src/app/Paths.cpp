@@ -58,6 +58,16 @@ QString cacheDirectory()
         QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
 }
 
+QString logDirectory()
+{
+    const QString directory = dataDirectory();
+    if (directory.isEmpty())
+        return QString();
+
+    return ensureDirectory(
+        QDir(directory).absoluteFilePath(QStringLiteral("logs")));
+}
+
 QString configFile()
 {
     // Created here, unlike databaseFile() below: AppConfig has to be able to write

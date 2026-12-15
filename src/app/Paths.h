@@ -38,6 +38,22 @@ QString configFile();
 /** Directory for data that can be regenerated, created if missing. */
 QString cacheDirectory();
 
+/**
+ * @brief Directory holding the log files, created if missing.
+ *
+ * Under dataDirectory() on every platform, which on macOS deliberately departs from
+ * the convention of ~/Library/Logs. Qt has no enum for that location, so following it
+ * would mean hand-building the path on one platform — but the deciding argument is
+ * the one this file already makes above: one folder holding everything is the
+ * difference between "open NestDrive's folder" and "open one of NestDrive's folders,
+ * the other one". Somebody reading a log is usually also looking at config.ini.
+ *
+ * Not cacheDirectory(), even though a log is regenerable: this is the one thing that
+ * has to survive the crash it is describing, and a cache is a directory the system
+ * and the owner are both entitled to empty.
+ */
+QString logDirectory();
+
 /** Full path to the SQLite database. Its parent may not exist yet. */
 QString databaseFile();
 
