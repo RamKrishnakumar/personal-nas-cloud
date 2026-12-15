@@ -257,6 +257,12 @@ add_library(nestdrive_core STATIC
     src/core/Net/LocalAddress.cpp
     src/core/Net/ExternalReach.h
     src/core/Net/ExternalReach.cpp
+
+    # What the internet sees this household as, polled and kept current. Separate
+    # from DdnsUpdater because the address has to stay known to somebody who
+    # publishes their hostname with No-IP's own client rather than with ours.
+    src/core/Net/PublicAddress.h
+    src/core/Net/PublicAddress.cpp
     src/core/Remote/RemoteMethod.h
     src/core/Remote/RemoteMethod.cpp
     src/core/Remote/RemoteDiagnostics.h

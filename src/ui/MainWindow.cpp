@@ -252,6 +252,36 @@ MainWindow::MainWindow(db::Database* database, QWidget* parent)
         updateRemoteUi();
     });
 
+    // ── The address the internet sees ─────────────────────────────────────────
+    // Separate from DdnsUpdater on purpose. Both ask ipify the same question, but
+    // this one has to go on answering it for somebody who publishes their hostname
+    // with No-IP's own client, or their router's DDNS, or not at all — and coupling
+    // the two meant switching off NestDrive's updater also took away the bare-address
+    // link and the "your address changed" email. See core::PublicAddressWatcher.
+    m_publicAddress = new core::PublicAddressWatcher(this);
+
+    connect(m_publicAddress, &core::PublicAddressWatcher::addressChanged, this,
+            [this](const QString& address, const QString& previous) {
+        if (previous.isEmpty())
+            qInfo().noquote() << "[Address] The internet sees" << address;
+        else
+            qInfo().noquote() << "[Address] Changed from" << previous << "to" << address;
+
+        // The row carries the new address, and then the email goes out. In that
+        // order, so that a mail failure still leaves the window correct.
+        updateRemoteUi();
+        announceLinkIfChanged();
+    });
+
+    connect(m_publicAddress, &core::PublicAddressWatcher::lookupFailed, this,
+            [](const QString& error) {
+        // Warning, not error, and the row keeps its last value: a service that is
+        // down is not evidence the household has lost its address, and blanking the
+        // link on that basis would be wrong far more often than right.
+        qWarning().noquote() << "[Address] ⚠️ Could not read the public address:"
+                             << error;
+    });
+
     // ── Thumbnails ────────────────────────────────────────────────────────────
     // Before the store, which is what passes the extractor on to the cache. Looks
     // beside the application and then on PATH when the config key is empty, which it
@@ -584,6 +614,15 @@ void MainWindow::applyRemoteMethod(core::ConnectionType connection)
     }
 
     qInfo().noquote() << "[Remote] Method:" << core::describeRemoteMethod(m_method);
+
+    // Polled only on the public path, where the address is both visible outside and
+    // liable to change. Started regardless of whether DDNS credentials are configured
+    // — the address has to stay known to somebody who publishes their hostname by
+    // other means, which includes anybody running No-IP's own client.
+    if (m_method == core::RemoteMethod::Public)
+        m_publicAddress->start();
+    else
+        m_publicAddress->stop();
 
     startDdnsIfUseful();
 
@@ -1042,6 +1081,22 @@ QString MainWindow::remoteUrl() const
         .arg(scheme(), host, QString::number(m_fileServer->port()));
 }
 
+QString MainWindow::directUrl() const
+{
+    // Public only. On the overlay the address is Tailscale's and already in the link;
+    // on local-network-only there is deliberately nothing reachable from outside.
+    if (m_method != core::RemoteMethod::Public)
+        return {};
+
+    // The watcher rather than m_connectionCheck, and that distinction is the point of
+    // it: ConnectionCheck::start() emits finished() once and is never run again, so
+    // its address is whatever was true when remote access was last set up. An address
+    // that silently stopped being current is worse than no address, because it is
+    // offered as a link.
+    return core::directAddressUrl(m_publicAddress->address(),
+                                  m_fileServer->port());
+}
+
 QString MainWindow::shareUrl() const
 {
     // The remote address when there is one, because that is the link worth sending:
@@ -1086,8 +1141,15 @@ void MainWindow::announceLinkIfChanged()
     // are. It is also what makes local-network-only send nothing without a branch.
     inputs.url = remoteUrl();
 
-    inputs.publicAddress = m_connectionCheck ? m_connectionCheck->publicIp()
-                                             : QString();
+    // The watcher, falling back to the one-shot check. The watcher polls, so it is
+    // the only one of the two that can still be right an hour after startup — and
+    // being told when this changes is the entire point of the feature.
+    inputs.publicAddress = !m_publicAddress->address().isEmpty()
+                               ? m_publicAddress->address()
+                               : (m_connectionCheck ? m_connectionCheck->publicIp()
+                                                    : QString());
+
+    inputs.directUrl = directUrl();
 
     inputs.lastAnnouncedUrl     = m_config.lastAnnouncedUrl();
     inputs.lastAnnouncedAddress = m_config.lastAnnouncedAddress();
@@ -1998,8 +2060,30 @@ void MainWindow::setupUI()
     connect(m_copyRemoteBtn, &QPushButton::clicked,
             this, &MainWindow::onCopyLink);
 
+    // A third row, shown only on the public path: the same server reached by bare
+    // address instead of by name. It exists because the two fail in opposite
+    // circumstances — the name survives an address change but is useless while a DDNS
+    // update is late, wrong, or silently not happening, and the address always reaches
+    // the house right now but goes stale when the provider reassigns it.
+    //
+    // That is not a hypothetical pair of failures. The hostname on this project's own
+    // test connection sat eleven days stale while the window went on offering it as
+    // the only link, and a bare-address link would have worked throughout.
+    m_directRow = buildAddressRow(tr("Direct address"), &m_directCaption,
+                                  &m_directAddress, &m_copyDirectBtn, central);
+
+    connect(m_copyDirectBtn, &QPushButton::clicked, this, [this] {
+        const QString url = directUrl();
+        if (url.isEmpty())
+            return;
+
+        confirmCopy(m_copyDirectBtn, url);
+        qInfo().noquote() << "[UI] Copied" << url << "to the clipboard.";
+    });
+
     mainLayout->addWidget(m_localRow);
     mainLayout->addWidget(m_remoteRow);
+    mainLayout->addWidget(m_directRow);
 
     // Standing warning while the server is open to anyone who can reach the port.
     // Visible in the window rather than only in the log, because the log is not
@@ -2180,7 +2264,26 @@ void MainWindow::refreshAddressBar()
     if (!running) {
         m_localRow->setVisible(false);
         m_remoteRow->setVisible(false);
+        m_directRow->setVisible(false);
         return;
+    }
+
+    // Independent of the remote row below, which returns early when there is no
+    // hostname. That early return is exactly the case where this row matters most:
+    // no hostname configured, or one that resolves nowhere, and a bare address is
+    // then the only link the window can honestly offer.
+    const QString direct = directUrl();
+    if (direct.isEmpty()) {
+        m_directRow->setVisible(false);
+    } else {
+        m_directCaption->setText(tr("Direct address"));
+        m_directAddress->setText(direct);
+        m_directAddress->setCursorPosition(0);
+        m_directAddress->setToolTip(
+            tr("The same server reached by address instead of by name. Works now, and "
+               "stops working whenever your provider hands out a new address. Always "
+               "plain HTTP: no certificate can be issued for a bare address."));
+        m_directRow->setVisible(true);
     }
 
     const QString local = m_fileServer->localIP();

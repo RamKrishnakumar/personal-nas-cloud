@@ -52,6 +52,8 @@ private slots:
     void warnsThatPlainHttpIsReadable();
     void doesNotWarnAboutHttps();
     void explainsWhatATailnetLinkNeeds();
+    void carriesBothLinksAndSaysWhatEachIsFor();
+    void omitsTheDirectLinkWhenThereIsNoAddress();
 };
 
 core::AnnouncementInputs TestLinkAnnouncement::ready()
@@ -62,6 +64,7 @@ core::AnnouncementInputs TestLinkAnnouncement::ready()
     inputs.method        = core::RemoteMethod::Public;
     inputs.url           = QStringLiteral("http://nestdrive.myddns.me:9090");
     inputs.publicAddress = QStringLiteral("117.247.30.50");
+    inputs.directUrl     = QStringLiteral("http://117.247.30.50:9090");
     inputs.serverRunning = true;
     inputs.usesHttps     = false;
     return inputs;
@@ -303,6 +306,48 @@ void TestLinkAnnouncement::explainsWhatATailnetLinkNeeds()
 
     QVERIFY(planned.send);
     QVERIFY2(planned.body.contains(core::tailscaleViewingRequirements()),
+             qPrintable(planned.body));
+}
+
+void TestLinkAnnouncement::carriesBothLinksAndSaysWhatEachIsFor()
+{
+    // Asked for directly: the bare-address link beside the hostname one, in the email
+    // as well as in the window. The reason both are wanted is that they fail in
+    // opposite circumstances — and the hostname's failure is not hypothetical here,
+    // having sat eleven days stale on this project's own connection while the window
+    // offered it as the only link.
+    const core::Announcement planned = core::planAnnouncement(ready());
+
+    QVERIFY(planned.send);
+
+    QVERIFY2(planned.body.contains(QStringLiteral("http://nestdrive.myddns.me:9090")),
+             qPrintable(planned.body));
+    QVERIFY2(planned.body.contains(QStringLiteral("http://117.247.30.50:9090")),
+             qPrintable(planned.body));
+
+    // Labelled, not merely present. Two bare URLs read as a mistake, and whichever one
+    // the reader picked would be the wrong one half the time.
+    QVERIFY2(planned.body.contains(QStringLiteral("name to keep"), Qt::CaseInsensitive),
+             qPrintable(planned.body));
+    QVERIFY2(planned.body.contains(QStringLiteral("address right now"),
+                                   Qt::CaseInsensitive),
+             qPrintable(planned.body));
+}
+
+void TestLinkAnnouncement::omitsTheDirectLinkWhenThereIsNoAddress()
+{
+    // The address service may not have answered yet, and on the Tailscale path there
+    // is deliberately no such link at all. Neither is a reason to send an email with
+    // an empty line where a URL should be.
+    core::AnnouncementInputs inputs = ready();
+    inputs.directUrl.clear();
+
+    const core::Announcement planned = core::planAnnouncement(inputs);
+
+    QVERIFY(planned.send);
+    QVERIFY2(planned.body.contains(QStringLiteral("http://nestdrive.myddns.me:9090")),
+             qPrintable(planned.body));
+    QVERIFY2(!planned.body.contains(QStringLiteral("name to keep"), Qt::CaseInsensitive),
              qPrintable(planned.body));
 }
 

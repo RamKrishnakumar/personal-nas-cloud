@@ -60,7 +60,7 @@ nestdrive_add_test(thumbnailscanner LIBRARIES nestdrive_media)
 foreach(suite tlsconfig tlsselection tailscale certrenewer upnp connectioncheck
               remotemethod remotediagnostics appconfig settingsdraft localaddress
               linkannouncement smtpclient externalreach safemode logformat logger
-              ddnspush)
+              ddnspush publicaddress)
     nestdrive_add_test(${suite} LIBRARIES nestdrive_core)
 endforeach()
 

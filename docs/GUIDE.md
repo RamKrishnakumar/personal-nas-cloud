@@ -190,6 +190,27 @@ working perfectly from outside.
 
 Test from a phone with **Wi-Fi switched off**, using mobile data.
 
+### 4.6 The two links, and which to use
+
+On the public method the window shows two addresses from anywhere, not one:
+
+| Row | Example | What it is for |
+|---|---|---|
+| **From anywhere** | `http://nestdrive.myddns.me:9090` | The one to keep and to share. The name follows your connection when the address changes. |
+| **Direct address** | `http://117.192.33.76:9090` | Your address right now. Works immediately, and stops working the day your provider hands out a new one. |
+
+Both reach the same server, and both need the port forwarded. Keep the name, but use
+the direct address when the name does not work — that gap is usually the dynamic DNS
+update being late, wrong, or not happening, and it can last days without anything
+appearing to be broken.
+
+The direct address is always `http://`, never `https://`. No certificate authority
+will issue a certificate for a bare address, so an `https` link to one can only ever
+produce a browser warning.
+
+Both are emailed to you, and a new email goes out every time your public address
+changes. See §6.
+
 ---
 
 ## 5. HTTPS, and why a public link starts as HTTP
@@ -220,8 +241,16 @@ Tailscale for anything you care about.
 NestDrive can email you the link whenever it changes — when your provider hands out a
 new address, for instance. Set it up in **Settings → Notifications**.
 
+On the public method the email carries **both** addresses from §4.6, each labelled
+with what it is for, and a fresh one is sent **every time your public address
+changes**. NestDrive checks that address every five minutes, so an email arrives
+within a few minutes of the change whether or not your hostname is being updated —
+including when you publish it with No-IP's own client instead of with NestDrive.
+
 Nothing is sent while sharing is limited to your own network, because there would be
-no link that works anywhere else.
+no link that works anywhere else. Nothing is sent when the address has not moved
+either: an email per check would mean you stop reading them, and then miss the one
+that matters.
 
 ### Why it asks for your own mail account
 

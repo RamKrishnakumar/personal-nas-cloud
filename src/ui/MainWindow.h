@@ -49,6 +49,7 @@
 #include "core/Net/ConnectionCheck.h"   // Public address, or behind the provider's NAT?
 #include "core/Net/ExternalReach.h"     // Can anything out there actually reach us?
 #include "core/Net/ListenerProbe.h"     // Is anything actually listening on that address?
+#include "core/Net/PublicAddress.h"     // What the internet sees us as, kept current
 #include "core/Net/Upnp.h"              // Asks the router directly, and can forward a port
 #include "core/Notify/LinkAnnouncement.h"   // Whether the link is worth emailing, and what to say
 #include "core/Notify/SmtpClient.h"         // Sends it, since Qt has no SMTP client
@@ -324,6 +325,20 @@ private:
     QString scheme() const;
 
     /**
+     * @brief The same server reached by bare address, or empty when there is none.
+     *
+     * `http://117.192.33.76:9090`. Public method only, always plain HTTP — no
+     * certificate authority issues for a bare address, so an https link to one can
+     * only ever be a browser warning.
+     *
+     * Offered beside remoteUrl() rather than instead of it because the two fail in
+     * opposite circumstances: the hostname survives an address change but is useless
+     * while a DDNS update is late or silently not happening, and this one always
+     * reaches the house now but goes stale the moment the provider reassigns.
+     */
+    QString directUrl() const;
+
+    /**
      * @brief The address worth sending to somebody, or empty when there is none.
      *
      * Prefers the remote address over the LAN one: a LAN address in a message works
@@ -371,6 +386,12 @@ private:
     QLabel*           m_remoteCaption = nullptr;
     QPushButton*      m_copyRemoteBtn = nullptr;
 
+    /// The bare-address link, shown on the public path only. See directUrl().
+    QWidget*     m_directRow     = nullptr;
+    QLineEdit*   m_directAddress = nullptr;
+    QLabel*      m_directCaption = nullptr;
+    QPushButton* m_copyDirectBtn = nullptr;
+
     /**
      * @brief The secondary controls, in a toolbar rather than the control bar.
      *
@@ -400,6 +421,19 @@ private:
     std::unique_ptr<core::CertRenewer>    m_certRenewer;
     std::unique_ptr<core::UpnpClient>     m_upnp;
     std::unique_ptr<core::ConnectionCheck> m_connectionCheck;
+
+    /**
+     * @brief Keeps the public address current, independently of DDNS.
+     *
+     * A Qt child rather than a unique_ptr, because unlike the three above it is never
+     * rebuilt — it outlives every change of method and has no state tied to one.
+     *
+     * Exists because ConnectionCheck::start() emits finished() once and is never run
+     * again, so its publicIp() is whatever was true when remote access was last set
+     * up. That was good enough while the address only fed a diagnosis, and is not good
+     * enough now that it feeds a link and an email.
+     */
+    core::PublicAddressWatcher* m_publicAddress = nullptr;
     std::unique_ptr<core::ListenerProbe>  m_probe;
 
     /**

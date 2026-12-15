@@ -104,8 +104,25 @@ Announcement planAnnouncement(const AnnouncementInputs& inputs)
                               : QObject::tr("Your NestDrive address changed to %1")
                                     .arg(inputs.publicAddress);
 
-        planned.body = QObject::tr("Your files are reachable at:\n\n    %1\n")
-                           .arg(inputs.url);
+        // Both links, each labelled with what it is for. Two unexplained URLs would
+        // read as a mistake, and whichever one somebody picked would be the wrong one
+        // half the time — they fail in opposite circumstances, which is the whole
+        // reason for sending both.
+        if (inputs.directUrl.trimmed().isEmpty()) {
+            planned.body = QObject::tr("Your files are reachable at:\n\n    %1\n")
+                               .arg(inputs.url);
+        } else {
+            planned.body = QObject::tr(
+                                "Your files are reachable at:\n\n"
+                                "    %1\n"
+                                "        The name to keep. It follows your connection "
+                                "when the address below changes.\n\n"
+                                "    %2\n"
+                                "        The address right now. Use this if the name "
+                                "above does not work — it will, until your provider "
+                                "hands out a new address.\n")
+                               .arg(inputs.url, inputs.directUrl);
+        }
 
         if (!inputs.publicAddress.trimmed().isEmpty()) {
             planned.body += QObject::tr("\nThis home connection's current address is "
@@ -116,8 +133,9 @@ Announcement planAnnouncement(const AnnouncementInputs& inputs)
         if (addressMoved && !first) {
             planned.body += QObject::tr(
                 "\nIt changed from %1. Providers reassign these without warning, "
-                "which is why the link above uses a name instead — the name follows "
-                "the address, so it keeps working and is the one worth keeping.\n")
+                "which is why the first link above uses a name instead — the name "
+                "follows the address, so it keeps working and is the one worth "
+                "keeping.\n")
                     .arg(inputs.lastAnnouncedAddress.isEmpty()
                              ? QObject::tr("an address not recorded")
                              : inputs.lastAnnouncedAddress);
