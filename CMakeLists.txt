@@ -44,7 +44,25 @@ endif()
 
 project(MyNAS VERSION "${NESTDRIVE_VERSION}" LANGUAGES CXX)
 
-message(STATUS "MyNAS version ${PROJECT_VERSION}")
+# ── Which build this is, when the version cannot say ─────────────────────────
+# Empty for a release, and that is the normal value. Set by the release workflow to
+# something like "rc.3+b99f351" or "test-pr42+b99f351".
+#
+# It exists because project(VERSION ...) above accepts only MAJOR.MINOR.PATCH, so a
+# pre-release cannot put "-rc.3" in the version number — configure would fail. Three
+# release candidates of 0.9.0 would therefore all report themselves as 0.9.0, and a
+# tester who found a problem in one of them would have no way to say which.
+#
+# Logged at startup beside the TLS backend, where core::Logger now records it to a
+# file somebody can actually read.
+set(NESTDRIVE_BUILD_ID "" CACHE STRING
+    "Identifies a pre-release or test build, e.g. rc.3+b99f351. Empty for a release.")
+
+if(NESTDRIVE_BUILD_ID)
+    message(STATUS "MyNAS version ${PROJECT_VERSION} (build ${NESTDRIVE_BUILD_ID})")
+else()
+    message(STATUS "MyNAS version ${PROJECT_VERSION}")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,6 +79,22 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
+
+# ── Source locations in warnings ─────────────────────────────────────────────
+# Qt records the file and line behind a qWarning() only when this is defined, and
+# defines it itself only in a debug build. Without it every warning in a Release
+# build reaches core::Logger with no source location, which removes the first thing
+# anybody asks for when reading the last lines before a crash.
+#
+# Directory scope rather than on a target, because the macro has to be set where the
+# logging *calls* are compiled, not where the handler is — and nestdrive_http and
+# nestdrive_db do not link nestdrive_core, so propagating it from there would record
+# locations for some libraries and silently omit them for others. A gap that looks
+# like information is worse than no information.
+#
+# Costs the __FILE__ strings in the binary, a few tens of kilobytes.
+add_compile_definitions(QT_MESSAGELOGCONTEXT)
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
@@ -241,16 +275,38 @@ add_library(nestdrive_core STATIC
     src/core/Net/LocalAddress.cpp
     src/core/Net/ExternalReach.h
     src/core/Net/ExternalReach.cpp
+
+    # What the internet sees this household as, polled and kept current. Separate
+    # from DdnsUpdater because the address has to stay known to somebody who
+    # publishes their hostname with No-IP's own client rather than with ours.
+    src/core/Net/PublicAddress.h
+    src/core/Net/PublicAddress.cpp
     src/core/Remote/RemoteMethod.h
     src/core/Remote/RemoteMethod.cpp
     src/core/Remote/RemoteDiagnostics.h
     src/core/Remote/RemoteDiagnostics.cpp
+
+    # Whether a DDNS update is worth sending. Here rather than inside DdnsUpdater,
+    # which lives in the executable and so had no test: an equality check buried in a
+    # network callback suppressed every retry after a failure, and the hostname stayed
+    # eleven days stale while the log reported it as unchanged.
+    src/core/Remote/DdnsPush.h
+    src/core/Remote/DdnsPush.cpp
 
     # Telling the owner the link, when it is a link that works from outside.
     src/core/Notify/LinkAnnouncement.h
     src/core/Notify/LinkAnnouncement.cpp
     src/core/Notify/SmtpClient.h
     src/core/Notify/SmtpClient.cpp
+
+    # Making an installed build able to answer questions about itself. Before this,
+    # every qInfo() and qWarning() in the project was formatted and then discarded:
+    # a GUI build on Windows sends them to OutputDebugString and a macOS bundle
+    # launched from Finder sends them to a stdout nobody is reading.
+    src/core/Diagnostics/LogFormat.h
+    src/core/Diagnostics/LogFormat.cpp
+    src/core/Diagnostics/Logger.h
+    src/core/Diagnostics/Logger.cpp
 )
 
 # CertRenewer, UpnpClient, ConnectionCheck, ListenerProbe and SmtpClient are QObjects
@@ -270,6 +326,7 @@ endif()
 # Read by app::configureApplicationMetadata(), which puts it in the window title.
 target_compile_definitions(nestdrive_core PRIVATE
     NESTDRIVE_VERSION_STRING="${PROJECT_VERSION}"
+    NESTDRIVE_BUILD_ID_STRING="${NESTDRIVE_BUILD_ID}"
 )
 
 target_include_directories(nestdrive_core PUBLIC
@@ -678,10 +735,33 @@ set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
 set(CPACK_NSIS_PACKAGE_NAME          "NestDrive")
 set(CPACK_NSIS_DISPLAY_NAME          "NestDrive ${PROJECT_VERSION}")
 
-# Upgrading in place otherwise leaves the previous version's Qt DLLs behind, and a
-# stale DLL beside a new executable fails at load time with a message that names
-# neither version.
-set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+# ── Upgrading in place, without asking ──────────────────────────────────────
+# Stable across versions, and set explicitly rather than left to CPack's default of
+# CPACK_PACKAGE_INSTALL_DIRECTORY. The default happens to be right — "NestDrive",
+# with no version in it — but an upgrade finding the previous install depends
+# entirely on this key not moving, and a default that silently changed between CMake
+# releases would break that in a way nothing would report.
+set(CPACK_PACKAGE_INSTALL_REGISTRY_KEY "NestDrive")
+
+# OFF, and the previous version is cleared out by the preinstall block below instead.
+#
+# ON does work: CPack's template reads the uninstall string, runs the old uninstaller
+# with /S, and that part is correct. What it also does is stop and ask first —
+#
+#     NestDrive is already installed.
+#     Do you want to uninstall the old version before installing the new one?
+#
+# — which is a question nobody installing an update has the information to answer, and
+# which reads as though saying No were a supported way to upgrade. It is not: leaving
+# the old files in place is how the previous version's Qt DLLs end up beside the new
+# executable, and a stale DLL fails at load time with a message naming neither
+# version. So the question has only one right answer, and it should not be asked.
+#
+# The prompt lives in the template's .onInit and no CPACK_NSIS_* variable removes it,
+# so the alternative was to vendor a thousand-line NSIS.template.in into this
+# repository and keep it in step with whatever CMake the runner installs. Clearing
+# the directory ourselves is a dozen lines in a hook that already exists.
+set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL OFF)
 
 # ── Closing the running application before replacing it ──────────────────────
 # The defect this fixes, reported against v0.7's installer:
@@ -761,6 +841,28 @@ set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS [[
     Pop $0
     Sleep 1000
   nestdrive_not_running:
+
+  ; ── Clear the previous version out, without asking ────────────────────────
+  ; What CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL would do, minus the question.
+  ; See the note above that variable for why the question has only one right answer.
+  ;
+  ; Guarded on our own executable being there, so this can never empty a directory
+  ; somebody chose that NestDrive had not previously been installed into.
+  ;
+  ; Nothing the owner made is in here. config.ini, the database, the thumbnail cache,
+  ; the managed certificate and the logs all live under %APPDATA%\\NestDrive — see
+  ; app::paths::dataDirectory() — which is untouched by this and by the uninstaller.
+  ; That separation is why clearing the install tree is safe at all.
+  IfFileExists '$INSTDIR\\MyNAS.exe' 0 nestdrive_no_previous
+    DetailPrint 'Removing the previous version...'
+    ; Out of the directory before removing it: the core installation section has
+    ; already made $INSTDIR the working directory, and Windows will not delete a
+    ; directory that a process is sitting in. SetOutPath restores it afterwards and
+    ; recreates it, which is what the file copy that follows expects.
+    SetOutPath '$TEMP'
+    RMDir /r '$INSTDIR'
+    SetOutPath '$INSTDIR'
+  nestdrive_no_previous:
 ]])
 
 # The same thing for the uninstaller, which otherwise leaves MyNAS.exe and the

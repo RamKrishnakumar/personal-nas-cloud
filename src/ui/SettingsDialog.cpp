@@ -1,18 +1,27 @@
 #include "ui/SettingsDialog.h"
 
+#include "core/Diagnostics/Logger.h"
+
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace {
@@ -708,7 +717,104 @@ QWidget* SettingsDialog::buildAdvancedPage()
     m_configFilePath->setStyleSheet(QLatin1String(HintStyle));
     form->addRow(tr("Settings file"), m_configFilePath);
 
+    // ── Diagnostics ──────────────────────────────────────────────────────────
+    // Here rather than on a page of its own, because an ordinary setup never needs
+    // it — but it needs to be findable without being told where it is, which is why
+    // the path is shown rather than merely opened.
+    auto* separator = new QFrame(page);
+    separator->setFrameShape(QFrame::HLine);
+    separator->setFrameShadow(QFrame::Sunken);
+    form->addRow(separator);
+
+    m_verboseDiagnostics =
+        new QCheckBox(tr("Record every request as well (verbose)"), page);
+    m_verboseDiagnostics->setChecked(m_draft.verboseDiagnostics);
+    form->addRow(tr("Diagnostics"), m_verboseDiagnostics);
+
+    auto* verboseHint = new QLabel(
+        tr("Leave this off unless you are reproducing a problem. With it off the log "
+           "records what the server did — starting, stopping, address changes, "
+           "certificate and No-IP results — and nothing per request."),
+        page);
+    verboseHint->setStyleSheet(QLatin1String(HintStyle));
+    verboseHint->setWordWrap(true);
+    form->addRow(QString(), verboseHint);
+
+    m_logFilePath = new QLabel(page);
+    m_logFilePath->setWordWrap(true);
+    m_logFilePath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_logFilePath->setStyleSheet(QLatin1String(HintStyle));
+    m_logFilePath->setText(core::Logger::instance().filePath().isEmpty()
+                               ? tr("No writable location — console output only.")
+                               : core::Logger::instance().filePath());
+    form->addRow(tr("Log file"), m_logFilePath);
+
+    auto* logButtons = new QHBoxLayout;
+
+    auto* viewLog = new QPushButton(tr("View recent log"), page);
+    connect(viewLog, &QPushButton::clicked, this, &SettingsDialog::onViewLog);
+    logButtons->addWidget(viewLog);
+
+    auto* openFolder = new QPushButton(tr("Open log folder"), page);
+    openFolder->setEnabled(!core::Logger::instance().directory().isEmpty());
+    connect(openFolder, &QPushButton::clicked, this, [] {
+        QDesktopServices::openUrl(
+            QUrl::fromLocalFile(core::Logger::instance().directory()));
+    });
+    logButtons->addWidget(openFolder);
+
+    logButtons->addStretch();
+    form->addRow(QString(), logButtons);
+
     return page;
+}
+
+void SettingsDialog::onViewLog()
+{
+    // The last 200 lines rather than the file, which is the difference between a
+    // viewer that opens instantly at any size cap and one that loads megabytes into
+    // the interface to show the twenty lines anybody actually reads.
+    constexpr int LinesShown = 200;
+
+    const QStringList lines = core::Logger::instance().tail(LinesShown);
+
+    QDialog viewer(this);
+    viewer.setWindowTitle(tr("Recent log — last %1 lines").arg(LinesShown));
+    viewer.resize(900, 560);
+
+    auto* layout = new QVBoxLayout(&viewer);
+
+    auto* text = new QPlainTextEdit(&viewer);
+    text->setReadOnly(true);
+
+    // Fixed width, because every line begins with a timestamp and a level tag and the
+    // columns only line up in a monospaced face.
+    text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    text->setLineWrapMode(QPlainTextEdit::NoWrap);
+    text->setPlainText(lines.isEmpty()
+                           ? tr("Nothing recorded yet.")
+                           : lines.join(QLatin1Char('\n')));
+
+    // At the end, which is where the interesting part of a log is.
+    text->moveCursor(QTextCursor::End);
+    layout->addWidget(text);
+
+    auto* buttons = new QHBoxLayout;
+
+    auto* copy = new QPushButton(tr("Copy to clipboard"), &viewer);
+    connect(copy, &QPushButton::clicked, &viewer, [lines] {
+        QGuiApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+    });
+    buttons->addWidget(copy);
+    buttons->addStretch();
+
+    auto* close = new QPushButton(tr("Close"), &viewer);
+    close->setDefault(true);
+    connect(close, &QPushButton::clicked, &viewer, &QDialog::accept);
+    buttons->addWidget(close);
+
+    layout->addLayout(buttons);
+    viewer.exec();
 }
 
 // ── Live information ─────────────────────────────────────────────────────────
@@ -852,6 +958,8 @@ void SettingsDialog::collect()
     m_draft.certPath        = m_certPath->text().trimmed();
     m_draft.keyPath         = m_keyPath->text().trimmed();
     m_draft.upnpPortForward = m_upnp->isChecked();
+
+    m_draft.verboseDiagnostics = m_verboseDiagnostics->isChecked();
 
     m_draft.emailNotifications = m_emailEnabled->isChecked();
     m_draft.emailRecipient     = m_emailRecipient->text().trimmed();

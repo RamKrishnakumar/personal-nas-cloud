@@ -190,6 +190,27 @@ working perfectly from outside.
 
 Test from a phone with **Wi-Fi switched off**, using mobile data.
 
+### 4.6 The two links, and which to use
+
+On the public method the window shows two addresses from anywhere, not one:
+
+| Row | Example | What it is for |
+|---|---|---|
+| **From anywhere** | `http://nestdrive.myddns.me:9090` | The one to keep and to share. The name follows your connection when the address changes. |
+| **Direct address** | `http://117.192.33.76:9090` | Your address right now. Works immediately, and stops working the day your provider hands out a new one. |
+
+Both reach the same server, and both need the port forwarded. Keep the name, but use
+the direct address when the name does not work — that gap is usually the dynamic DNS
+update being late, wrong, or not happening, and it can last days without anything
+appearing to be broken.
+
+The direct address is always `http://`, never `https://`. No certificate authority
+will issue a certificate for a bare address, so an `https` link to one can only ever
+produce a browser warning.
+
+Both are emailed to you, and a new email goes out every time your public address
+changes. See §6.
+
 ---
 
 ## 5. HTTPS, and why a public link starts as HTTP
@@ -220,8 +241,16 @@ Tailscale for anything you care about.
 NestDrive can email you the link whenever it changes — when your provider hands out a
 new address, for instance. Set it up in **Settings → Notifications**.
 
+On the public method the email carries **both** addresses from §4.6, each labelled
+with what it is for, and a fresh one is sent **every time your public address
+changes**. NestDrive checks that address every five minutes, so an email arrives
+within a few minutes of the change whether or not your hostname is being updated —
+including when you publish it with No-IP's own client instead of with NestDrive.
+
 Nothing is sent while sharing is limited to your own network, because there would be
-no link that works anywhere else.
+no link that works anywhere else. Nothing is sent when the address has not moved
+either: an email per check would mean you stop reading them, and then miss the one
+that matters.
 
 ### Why it asks for your own mail account
 
@@ -271,9 +300,35 @@ Your settings and credentials are stored in a file called `config.ini`:
 hand — everything in it can be changed in Settings — but it is the file to copy if
 you want a backup. It contains your passwords, so keep it private.
 
+### The log file
+
+NestDrive keeps a log of what it did — when the server started, which address it
+found, what No-IP replied, whether a certificate loaded. It lives in a `logs` folder
+beside `config.ini`, and **Settings → Advanced** shows the exact path there too.
+
+Two buttons beside it:
+
+- **View recent log** shows the last 200 lines, with a button to copy them. This is
+  the thing to send if you are reporting a problem.
+- **Open log folder** opens it in Explorer or Finder.
+
+The log is capped at three files of 2 MB, so it can never take more than 6 MB however
+long NestDrive runs. Passwords are removed before anything is written, so the file is
+safe to share — but read it before sending it to a stranger, as it does contain your
+network's addresses and your hostname.
+
+If you are reproducing a problem for a bug report, switch on **Record every request as
+well (verbose)** first. Leave it off the rest of the time: with it off the log records
+what the server did, and with it on it records every file anyone opened, which buries
+the former in the latter.
+
 ---
 
 ## 8. If something is not working
+
+Before working through these: **Settings → Advanced → View recent log**. Most of the
+problems below name themselves in there, and the line that explains a failure is
+usually within the last twenty.
 
 ### The link works at home but not from outside
 

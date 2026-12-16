@@ -46,6 +46,24 @@ struct AnnouncementInputs
      */
     QString publicAddress;
 
+    /**
+     * @brief The same server reached by bare address, for the public path only.
+     *
+     * `http://117.192.33.76:9090`, built by core::directAddressUrl(). Sent alongside
+     * the hostname link rather than instead of it, because the two fail in opposite
+     * circumstances and between them cover the gap each leaves:
+     *
+     *   - the hostname link survives an address change and is the one worth keeping,
+     *     but it is useless while a DDNS update is late, wrong, or — as happened here
+     *     — silently not happening at all
+     *   - this one always reaches the house right now, and is stale the moment the
+     *     provider reassigns the address
+     *
+     * Always plain HTTP, since no certificate authority issues for a bare address.
+     * Empty when there is no address or the method is not Public.
+     */
+    QString directUrl;
+
     /// What was last sent, persisted across restarts. Both empty on a fresh install.
     QString lastAnnouncedUrl;
     QString lastAnnouncedAddress;

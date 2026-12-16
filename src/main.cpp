@@ -3,6 +3,8 @@
 #include <QIcon>
 
 #include "app/Paths.h"
+#include "core/Diagnostics/Logger.h"
+#include "core/Tls/TlsConfig.h"
 #include "db/Database.h"
 #include "ui/MainWindow.h"
 #include "ui/TrayManager.h"
@@ -19,6 +21,57 @@ int main(int argc, char* argv[])
     // named after the executable instead, which differs between a development build
     // and an installed one.
     app::configureApplicationMetadata();
+
+    // ── Logging ───────────────────────────────────────────────────────────
+    // As early as possible, and before the database: everything below this line can
+    // warn, and until v0.9 none of those warnings reached anywhere a user could read.
+    // A GUI build on Windows sends them to OutputDebugString and a macOS bundle
+    // launched from Finder sends them to a stdout nobody is watching, so the whole
+    // startup sequence — including which TLS backend Qt actually loaded — was being
+    // formatted and discarded.
+    //
+    // Deliberately not fatal when it fails. The handler is installed either way and
+    // still chains to Qt's own, so a read-only profile costs the log file and nothing
+    // else. Refusing to start a file server because it could not open a log would be
+    // a poor trade.
+    const bool logging = core::Logger::instance().start(app::paths::logDirectory());
+
+    // Recorded on every launch rather than only on failure, because "where does the
+    // log go" is asked far more often than it is answered, and the answer differs
+    // between a development build and an installed one.
+    if (logging) {
+        qInfo().noquote() << "[Log] Writing to"
+                          << core::Logger::instance().filePath();
+    } else {
+        qWarning() << "[Log] No writable log location — console output only.";
+    }
+
+    // Here rather than in MainWindow, because it is a property of the process and not
+    // of the window, and because the one question it answers is the one that cost two
+    // rounds of investigation on macOS: a handshake that fails after the certificate
+    // loads, the socket binds and the firewall allows it is a handshake with no TLS
+    // library underneath. QSslSocket::supportsSsl() being false says so in one line.
+    // Which build this actually is, before anything else is reported about it. A
+    // pre-release cannot say so in its version number — project(VERSION ...) takes
+    // only MAJOR.MINOR.PATCH — so without this line three candidates of the same
+    // version are indistinguishable in a report from whoever tested them.
+    if (const QString build = app::buildId(); !build.isEmpty()) {
+        qInfo().noquote() << "[Startup] NestDrive"
+                          << QCoreApplication::applicationVersion()
+                          << "— build" << build << "(not a release build)";
+    } else {
+        qInfo().noquote() << "[Startup] NestDrive"
+                          << QCoreApplication::applicationVersion();
+    }
+
+    qInfo().noquote() << "[TLS] Backend:" << core::describeTlsBackend();
+
+    // Flushed on the way out, since the buffered tail of a session is the part most
+    // worth having and aboutToQuit is the last point at which anything is still alive.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [] {
+        qInfo() << "[Log] Session ending.";
+        core::Logger::instance().flush();
+    });
 
     // Set on the application rather than per-window, so every window, dialog and
     // message box inherits it without having to remember to.

@@ -1,4 +1,47 @@
-# Builds the installers, and publishes them only from the production branch.
+# Builds the installers, and publishes them in three different ways.
+#
+# ── The three channels ───────────────────────────────────────────────────────
+#
+#   test     A pull request, into either branch. Builds all three packages and
+#            uploads them as artifacts labelled with the PR number and commit.
+#            Publishes nothing. On a pull request into production this is also what
+#            proves the release will package before the merge that ships it.
+#
+#   rc       A merge into main. Publishes a GitHub pre-release, v0.9.0-rc.N,
+#            downloadable at once and marked as not for general use. **This is the
+#            package to test.** It exists so that finding a bug no longer requires
+#            having already published a release to find it in.
+#
+#   release  A merge of main into production. Publishes v0.9.0 and records it in
+#            CHANGELOG.md on main.
+#
+# Releasing is still only ever from production, and only ever by merging into it.
+# What changed is that a testable package now exists before that merge, in two
+# places: on the pull request, and as the pre-release that every merge to main cuts.
+#
+# The version number is identical in all three; only what is published differs. Which
+# channel a run is gets decided once, in the `version` job, so that a pull request
+# cannot acquire the ability to publish by accident — and so that there is one place
+# to read rather than three `if:` expressions to reconcile.
+#
+# ── Where the version comes from ─────────────────────────────────────────────
+#
+# scripts/next-version.sh, from the Conventional Commits since the last release tag.
+# NOT from project(MyNAS VERSION ...) in CMakeLists.txt — this header claimed that
+# for three releases and it was never true; CMakeLists only holds a fallback for a
+# build with no tags to go on.
+#
+# Pre-release tags are excluded from that calculation. They accumulate on main while
+# a version is being tested and are the newest tags in the repository, so taking one
+# as the baseline would read v0.9.0-rc.3 as version 0.9.0 and compute the next
+# release from the wrong range — silently.
+#
+# ── Why production still uses a merge commit, not a squash ───────────────────
+#
+# Because the version is calculated from the commits in `last_tag..HEAD`, and
+# squashing main into production collapses them into one subject. A release whose
+# range contained a `feat:` would then ship as a patch. docs/CI-CD.md §3b has the
+# full reasoning; it is unchanged by any of this.
 #
 # Those are two separate questions, and conflating them deadlocks a pull request.
 #
@@ -27,9 +70,9 @@ name: Release
 
 on:
   push:
-    branches: [production]
+    branches: [main, production]
   pull_request:
-    branches: [production]
+    branches: [main, production]
   workflow_dispatch:
 
 concurrency:
@@ -44,20 +87,27 @@ jobs:
     name: Read version
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.read.outputs.version }}
+      version:  ${{ steps.read.outputs.version }}
+      channel:  ${{ steps.read.outputs.channel }}
+      tag:      ${{ steps.read.outputs.tag }}
+      build_id: ${{ steps.read.outputs.build_id }}
+      suffix:   ${{ steps.read.outputs.suffix }}
     steps:
       # Three ways to be legitimately here, and nothing else. On a pull request
       # github.ref is refs/pull/N/merge, so the branch has to be read from
       # github.base_ref instead — comparing github.ref would reject every PR.
-      - name: Refuse to run for anything but production
+      - name: Refuse to run for anything but main or production
         if: >-
           !(
-            (github.event_name == 'push' && github.ref == 'refs/heads/production') ||
-            (github.event_name == 'pull_request' && github.base_ref == 'production') ||
-            (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/production')
+            (github.event_name == 'push' &&
+              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/production')) ||
+            (github.event_name == 'pull_request' &&
+              (github.base_ref == 'main' || github.base_ref == 'production')) ||
+            (github.event_name == 'workflow_dispatch' &&
+              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/production'))
           )
         run: |
-          echo "::error::This workflow is for the production branch only."
+          echo "::error::This workflow runs for main and production only."
           echo "event=${{ github.event_name }} ref=${{ github.ref }} base=${{ github.base_ref }}"
           exit 1
 
@@ -69,11 +119,12 @@ jobs:
           fetch-depth: 0
 
       - id: read
-        name: Work out the next version from the commit messages
+        name: Work out the version and which channel this is
         run: |
           # Nothing is read from a tracked file and nothing is written back. The
-          # previous version is the last v* tag; the increment comes from the
-          # Conventional Commits since it. See scripts/next-version.sh.
+          # previous version is the last v* tag that is not a pre-release; the
+          # increment comes from the Conventional Commits since it. See
+          # scripts/next-version.sh.
           version=$(sh scripts/next-version.sh --explain)
 
           if [ -z "$version" ]; then
@@ -81,19 +132,77 @@ jobs:
             exit 1
           fi
 
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # ── Which of the three things is this run ────────────────────────────
+          # The version number is the same in all three. What differs is what gets
+          # published and under what name, and keeping that decision in one place is
+          # what stops a pull request being able to publish anything at all.
+          #
+          #   test     A pull request, into either branch. Packages, uploads them as
+          #            build artifacts, publishes nothing. On a pull request into
+          #            production this is also what proves the release will package.
+          #   rc       A merge into main. Publishes a pre-release, downloadable at
+          #            once and marked as not for general use. This is the package to
+          #            test, and the reason a release no longer has to be cut before
+          #            anybody can install anything.
+          #   release  A merge into production. Publishes the release and records it
+          #            in the changelog.
+          short=$(git rev-parse --short HEAD)
 
-          previous=$(git tag -l 'v*' --merged HEAD --sort=-v:refname | head -n 1)
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            channel=test
+            tag=
+            suffix="-test-pr${{ github.event.number }}-${short}"
+            build_id="test-pr${{ github.event.number }}+${short}"
+          elif [ "${{ github.ref }}" = "refs/heads/production" ]; then
+            channel=release
+            tag="v${version}"
+            suffix=
+            build_id=
+          else
+            rc=$(sh scripts/next-version.sh --rc)
+            channel=rc
+            tag="v${rc}"
+            suffix=
+            build_id="${rc#*-}+${short}"
+          fi
+
+          # ── Never publish over something already published ──────────────────
+          # The publish step replaces the files of an existing tag on purpose, so a
+          # re-run after a half-finished upload repairs itself rather than making a
+          # second release. That is right for a re-run and wrong for a collision:
+          # main and production have been out of step before, and a version computed
+          # from main's history can name a tag that was cut from production. Losing
+          # a known-good published binary that way is not recoverable.
+          if [ -n "$tag" ] && git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            if [ "$channel" = "release" ]; then
+              echo "::error::$tag already exists. Promoting would replace a published release."
+              echo "Align the branches, or cut the next version instead."
+              exit 1
+            fi
+          fi
+
+          {
+            echo "version=$version"
+            echo "channel=$channel"
+            echo "tag=$tag"
+            echo "build_id=$build_id"
+            echo "suffix=$suffix"
+          } >> "$GITHUB_OUTPUT"
+
+          previous=$(git tag -l 'v*' --merged HEAD | grep -vE -- '-rc\.[0-9]+$' \
+                     | sort -V | tail -n 1)
           {
             echo "### Version"
             echo ""
             echo "| | |"
             echo "|---|---|"
             echo "| Previous release | \`${previous:-none}\` |"
-            echo "| This release | \`v${version}\` |"
+            echo "| Channel | \`${channel}\` |"
+            echo "| Publishes as | \`${tag:-nothing — artifacts only}\` |"
+            echo "| Build identity | \`${build_id:-none, this is a real release}\` |"
             echo ""
             echo "Derived from the Conventional Commits since \`${previous:-the start}\`."
-            echo "Nothing is committed back — the tag is the record."
+            echo "Nothing is committed back — the tags are the record."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ── Windows: NSIS installer, plus a portable zip ───────────────────────────
@@ -101,8 +210,11 @@ jobs:
     name: Windows installer
     needs: version
     runs-on: windows-latest
+
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION:  ${{ needs.version.outputs.version }}
+      BUILD_ID: ${{ needs.version.outputs.build_id }}
+      SUFFIX:   ${{ needs.version.outputs.suffix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -134,6 +246,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DNESTDRIVE_VERSION="${VERSION}" \
+            -DNESTDRIVE_BUILD_ID="${BUILD_ID}" \
             -DNESTDRIVE_BUILD_TESTS=OFF \
             -DNESTDRIVE_BUILD_BENCH=OFF
           cmake --build build --parallel
@@ -203,11 +316,32 @@ jobs:
           cp NestDrive-${VERSION}-windows-x64.zip ../out/
           ls -la ../out
 
+      - name: Label the packages
+        shell: bash
+        working-directory: out
+        run: |
+          # Empty on both published channels, so a release and a pre-release keep the
+          # plain name that the install table in the notes refers to.
+          [ -n "$SUFFIX" ] || exit 0
+
+          # The version cannot carry the label itself: CMakeLists.txt feeds it to
+          # project(MyNAS VERSION ...), which accepts only MAJOR.MINOR.PATCH and
+          # fails to configure on anything else. So the label goes in the file name,
+          # and NESTDRIVE_BUILD_ID carries it into the binary for the log.
+          for file in *; do
+            labelled=${file/-${VERSION}-/-${VERSION}${SUFFIX}-}
+            [ "$labelled" = "$file" ] || mv "$file" "$labelled"
+          done
+
+          ls -la
+
       - uses: actions/upload-artifact@v4
         with:
           name: package-windows
           path: out/*
-          retention-days: 7
+          # Long enough to survive a weekend. A test build that expired before it
+          # was installed is the one failure this whole channel exists to prevent.
+          retention-days: 14
 
   # ── macOS: a .dmg for Apple Silicon ───────────────────────────────────────
   macos:
@@ -215,7 +349,9 @@ jobs:
     needs: version
     runs-on: macos-latest        # macos-latest is arm64, which is the target here.
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION:  ${{ needs.version.outputs.version }}
+      BUILD_ID: ${{ needs.version.outputs.build_id }}
+      SUFFIX:   ${{ needs.version.outputs.suffix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -235,6 +371,7 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
             -DNESTDRIVE_VERSION="${VERSION}" \
+            -DNESTDRIVE_BUILD_ID="${BUILD_ID}" \
             -DNESTDRIVE_BUILD_TESTS=OFF \
             -DNESTDRIVE_BUILD_BENCH=OFF
           cmake --build build --parallel
@@ -274,11 +411,26 @@ jobs:
             "out/NestDrive-${VERSION}-macos-arm64.dmg"
           ls -la out
 
+      - name: Label the packages
+        shell: bash
+        working-directory: out
+        run: |
+          # See the matching step in the Windows job for why the label cannot live
+          # in the version number.
+          [ -n "$SUFFIX" ] || exit 0
+
+          for file in *; do
+            labelled=${file/-${VERSION}-/-${VERSION}${SUFFIX}-}
+            [ "$labelled" = "$file" ] || mv "$file" "$labelled"
+          done
+
+          ls -la
+
       - uses: actions/upload-artifact@v4
         with:
           name: package-macos
           path: out/*
-          retention-days: 7
+          retention-days: 14
 
   # ── Linux: one AppImage, no install step at all ────────────────────────────
   linux:
@@ -286,7 +438,9 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION:  ${{ needs.version.outputs.version }}
+      BUILD_ID: ${{ needs.version.outputs.build_id }}
+      SUFFIX:   ${{ needs.version.outputs.suffix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -315,6 +469,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DNESTDRIVE_VERSION="${VERSION}" \
+            -DNESTDRIVE_BUILD_ID="${BUILD_ID}" \
             -DNESTDRIVE_BUILD_TESTS=OFF \
             -DNESTDRIVE_BUILD_BENCH=OFF
           cmake --build build --parallel
@@ -492,41 +647,169 @@ jobs:
 
           exit "$status"
 
+      - name: Label the packages
+        shell: bash
+        working-directory: out
+        run: |
+          # See the matching step in the Windows job for why the label cannot live
+          # in the version number.
+          [ -n "$SUFFIX" ] || exit 0
+
+          for file in *; do
+            labelled=${file/-${VERSION}-/-${VERSION}${SUFFIX}-}
+            [ "$labelled" = "$file" ] || mv "$file" "$labelled"
+          done
+
+          ls -la
+
       - uses: actions/upload-artifact@v4
         with:
           name: package-linux
           path: out/*
-          retention-days: 7
+          retention-days: 14
 
-  # ── Publish ───────────────────────────────────────────────────────────────
+  # ── A pull request gets a comment pointing at its packages ─────────────────
+  # Without this the packages exist and nobody can find them: artifacts live three
+  # clicks into the Actions tab, on a page nothing links to from the pull request.
+  # The whole point of building them on a PR is that they are easy to go and install.
+  pr-packages:
+    name: Point the pull request at its packages
+    needs: [version, windows, macos, linux]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+
+    # Exactly one thing, and deliberately not `contents: write`. A workflow triggered
+    # by a pull request should never hold permission to publish a release; that is
+    # the standard way this kind of pipeline gets turned into a way to ship arbitrary
+    # code, and this repository having one author does not make it a good habit to
+    # build in.
+    permissions:
+      pull-requests: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Comment with the download link
+        run: |
+          cat > body.md <<EOF
+          ### Test packages for this pull request
+
+          Built from \`${{ github.event.pull_request.head.sha }}\`, version
+          \`${{ needs.version.outputs.version }}\`.
+
+          **[Download them from the run that produced them](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}#artifacts)**
+
+          | Artifact | What is in it |
+          |---|---|
+          | \`package-windows\` | Installer and portable zip |
+          | \`package-macos\` | Disk image, Apple Silicon |
+          | \`package-linux\` | AppImage |
+
+          These are not a release. They are kept for 14 days and announced nowhere.
+          The build reports itself as \`${{ needs.version.outputs.build_id }}\` in
+          its own log — **Settings -> Advanced -> View recent log** — so anything
+          found here can be tied back to this exact build.
+          EOF
+
+          # Edited in place on re-runs rather than added to, so a pull request with
+          # six pushes does not collect six near-identical comments with no way to
+          # tell which is current.
+          gh pr comment "${{ github.event.number }}" \
+            --body-file body.md \
+            --edit-last --create-if-none
+
+  # ── A merge to main publishes a pre-release ────────────────────────────────
+  prerelease:
+    name: Publish the pre-release
+    needs: [version, windows, macos, linux]
+    runs-on: ubuntu-latest
+    if: needs.version.outputs.channel == 'rc'
+
+    permissions:
+      contents: write
+
+    env:
+      VERSION:  ${{ needs.version.outputs.version }}
+      TAG:      ${{ needs.version.outputs.tag }}
+      BUILD_ID: ${{ needs.version.outputs.build_id }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: out
+
+      - name: Checksums
+        working-directory: out
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Notes
+        run: |
+          cat > notes.md <<EOF
+          **This is a pre-release.** It is here to be tested, not relied on.
+          Installing it over a release is reversible: every earlier release stays
+          downloadable for ever, so going back means installing the previous one.
+
+          It reports itself as \`${BUILD_ID}\` in its own log, under
+          **Settings -> Advanced -> View recent log**, so anything found in it can be
+          tied back to this exact build.
+
+          When it has been tested on Windows and macOS, open a pull request from
+          \`main\` into \`production\` and merge it. That publishes \`v${VERSION}\`
+          and records it in the changelog.
+          EOF
+
+          sh scripts/release-notes.sh >> notes.md
+          cat notes.md
+
+      - name: Create the pre-release
+        run: |
+          # Pre-release tags accumulate between releases by design:
+          # scripts/next-version.sh filters them out when working out a baseline,
+          # precisely so they can.
+          gh release create "$TAG" out/* \
+            --title "NestDrive $TAG" \
+            --notes-file notes.md \
+            --prerelease
+
+          gh release view "$TAG"
+
+  # ── Merging main into production publishes the release ─────────────────────
   publish:
     name: Publish the release
     needs: [version, windows, macos, linux]
     runs-on: ubuntu-latest
 
-    # A pull request builds the three packages and stops here. This is what keeps the
-    # PR able to prove it packages without being able to release anything — the merge
-    # is what ships. Also belt-and-braces against workflow_dispatch: that can be
-    # pointed at a branch, and this only ever fires for a push to production.
+    # A pull request into production builds all three packages and stops here, which
+    # is what lets the packaging jobs be required checks on that merge: the pull
+    # request proves it packages, and the merge is what ships.
     #
-    # Do NOT make this a required status check. A skipped job reports as skipped
-    # rather than success, so requiring it would reintroduce exactly the deadlock
-    # this `if` exists to avoid.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/production'
+    # Do NOT make this job itself a required check. A skipped job reports as skipped
+    # rather than successful, so requiring it would block every pull request on a job
+    # that cannot run until after the merge it is blocking.
+    if: needs.version.outputs.channel == 'release'
 
-    # The only job in either workflow that can write to the repository, and it can
-    # write exactly one thing: releases.
+    # The only job in either workflow that can write to the repository.
     permissions:
       contents: write
 
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION:  ${{ needs.version.outputs.version }}
+      TAG:      ${{ needs.version.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
 
     steps:
-      # fetch-depth: 0 because the release notes are generated from `git log` between
-      # tags, and the default shallow clone has neither the tags nor the history to
-      # compare against — git describe would simply fail.
+      # fetch-depth: 0 because the release notes are generated from the commits
+      # between tags, and a shallow clone has neither the tags nor the history.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -550,7 +833,7 @@ jobs:
 
           | Platform | File | Notes |
           |---|---|---|
-          | **Windows 10/11 (x64)** | `...-windows-x64.exe` | Installer. SmartScreen will warn — **More info → Run anyway**. |
+          | **Windows 10/11 (x64)** | `...-windows-x64.exe` | Installer. SmartScreen will warn — **More info → Run anyway**. Installing over an earlier version upgrades it in place. |
           | **macOS (Apple Silicon)** | `...-macos-arm64.dmg` | Open, drag to Applications. Blocked on first launch — **System Settings → Privacy & Security → Open Anyway**. |
           | **Linux (x86_64)** | `...-linux-x86_64.AppImage` | `chmod +x` it and run. No install needed. |
 
@@ -560,35 +843,73 @@ jobs:
           Video features need `ffmpeg` on `PATH`; everything else works without it.
           Reaching your files from outside the house is set up in-app under
           **Remote access…** — see `docs/REMOTE-ACCESS.md`.
-
-          ## Changes
           HEADER
 
-          # Grouped into what the reader came for, rather than a flat list of commit
-          # subjects. The previous version of this step emitted `git log --pretty=- %s`
-          # directly, which put a security fix and a pipeline tweak side by side with
-          # equal weight and leaked `fix(ci):` into text meant for a person.
-          #
-          # The script finds the previous tag the same way scripts/next-version.sh
-          # does, so the notes cover exactly the commits the version was calculated
-          # from. The tag for this release does not exist yet — `gh release create`
-          # creates it below — so the newest tag is still the previous release.
+          # Grouped into what the reader came for rather than a flat list of commit
+          # subjects. The script finds the previous tag the same way
+          # scripts/next-version.sh does — release tags only, pre-releases ignored —
+          # so the notes cover exactly the commits the version was calculated from.
           sh scripts/release-notes.sh >> notes.md
 
           cat notes.md
 
       - name: Create or update the release
         run: |
-          tag="v${VERSION}"
-
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "$tag exists — replacing its files."
-            gh release upload "$tag" out/* --clobber
-            gh release edit   "$tag" --notes-file notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG exists — replacing its files."
+            gh release upload "$TAG" out/* --clobber
+            gh release edit   "$TAG" --notes-file notes.md
           else
-            gh release create "$tag" out/* \
-              --title "NestDrive $tag" \
+            gh release create "$TAG" out/* \
+              --title "NestDrive $TAG" \
               --notes-file notes.md
           fi
 
-          gh release view "$tag"
+          gh release view "$TAG"
+
+      - name: Record the release in the changelog on main
+        run: |
+          # The one thing in this pipeline committed back to a tracked file, and the
+          # exception is deliberate. Everywhere else the tags are the record and
+          # nothing is written down — but a changelog nobody can read without running
+          # a script is not a changelog, and the tag it describes does not exist until
+          # the release above is published, so it cannot be generated by the pull
+          # request that leads to it.
+          #
+          # Written to main rather than to production, because main is the branch
+          # people read and the one the next release is prepared on. production
+          # receives it at the next merge, so its copy is one release behind — which
+          # is why ci.yml does not run the changelog check there.
+          #
+          # It is derived, not authored: CI verifies it against the tags on every push
+          # to main, so this commit can only bring the file into line with what is
+          # already true.
+          git fetch origin main
+          git checkout -B main origin/main
+
+          sh scripts/changelog.sh
+
+          if git diff --quiet -- CHANGELOG.md; then
+            echo "CHANGELOG.md already matches the tags."
+            exit 0
+          fi
+
+          git config user.name  'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+
+          git add CHANGELOG.md
+          git commit -m "docs: record ${TAG} in the changelog"
+
+          # Refused if main is protected against direct pushes, which is a reasonable
+          # thing for it to be. If it is, allow this workflow as a bypass actor rather
+          # than opening the branch up — see docs/CI-CD.md.
+          git push origin main
+
+          {
+            echo "### Released"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Tag | \`$TAG\` |"
+            echo "| Changelog | recorded on \`main\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

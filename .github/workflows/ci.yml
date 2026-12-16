@@ -1,8 +1,7 @@
 # Gates that run on every push and every pull request.
 #
 # The point of this file is to fail before production does. It does not package or
-# publish anything — that is release.yml, which only ever runs on the production
-# branch.
+# publish anything — that is release.yml, which only ever runs on main.
 #
 # Why these gates and not a linter: a C++ compiler is the only authority on whether
 # C++ is valid, so "does it build on all three platforms" IS the syntax test, and it
@@ -44,7 +43,12 @@ jobs:
     name: Secrets and hygiene
     runs-on: ubuntu-latest
     steps:
+      # fetch-depth: 0 for the tags. The changelog check below is a comparison
+      # against every release tag and the commits between them, and a shallow clone
+      # has neither.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: No credentials or private keys may be tracked
         run: |
@@ -65,6 +69,25 @@ jobs:
             exit 1
           fi
           echo "Clean — no certificates, keys or config.ini in the index."
+
+      - name: CHANGELOG.md must match the tags
+        # Not on production. The release job writes the changelog to main, so
+        # production's copy is one release behind until the next merge brings it
+        # across — which is correct, and would fail this check every time.
+        if: github.ref != 'refs/heads/production' && github.base_ref != 'production'
+        run: |
+          # The file is generated from the release tags, so it can be checked rather
+          # than trusted. Two things this catches, both of which have happened to
+          # other projects and neither of which announces itself:
+          #
+          #   - somebody adds an entry by hand, and the next release silently
+          #     overwrites it
+          #   - a release is published and the file is never regenerated, so the
+          #     newest version in the repository is the one before it
+          #
+          # Depends only on the tags and the commits between them, never on the
+          # branch, so this answers the same way on a feature branch as on main.
+          sh scripts/changelog.sh --check
 
       - name: The desktop entry must be valid
         run: |

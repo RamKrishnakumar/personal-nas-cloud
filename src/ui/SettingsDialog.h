@@ -122,6 +122,15 @@ private slots:
     /** Validates everything, and accepts only if there is nothing to report. */
     void onSave();
 
+    /**
+     * @brief Shows the tail of the log in a modal window.
+     *
+     * Reads the last 200 lines rather than the file, so it opens instantly however
+     * large the size cap is later made. The window offers a copy button because the
+     * reason somebody opens this is usually to send what is in it to somebody else.
+     */
+    void onViewLog();
+
 private:
     QWidget* buildStoragePage();
     QWidget* buildRemotePage();
@@ -201,6 +210,10 @@ private:
     QSpinBox*  m_certRenewDays     = nullptr;
     QLabel*    m_managedLocations  = nullptr;
     QLabel*    m_configFilePath    = nullptr;
+
+    // ── Diagnostics ──────────────────────────────────────────────────────────
+    QCheckBox* m_verboseDiagnostics = nullptr;
+    QLabel*    m_logFilePath        = nullptr;
 
     QHash<int, QLabel*> m_errors;   ///< core::SettingsField → its inline error label
 };

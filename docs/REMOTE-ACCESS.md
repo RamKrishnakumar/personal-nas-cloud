@@ -436,6 +436,14 @@ against a fake CLI, so they prove the plumbing and nothing about the transport.
   load OpenSSL, and `windeployqt` does not ship those DLLs — so a packaged build
   likely falls back to Schannel. `core::describeTlsBackend()` logs the answer at
   startup; read it rather than assuming.
+
+  From v0.9 that line reaches a file rather than a console nobody is watching —
+  `main()` records it on every launch and `core::Logger` writes it to
+  `<data>/logs/nestdrive.log`. This had been costly: a macOS build was investigated
+  twice from the outside for a handshake that failed *after* the certificate loaded,
+  the socket bound and the firewall allowed the connection. `supportsSsl()` being
+  false answers that in one line, and the answer was being printed, to nowhere, on
+  every server start. Read the log before forming a hypothesis about TLS.
 - The Schannel path specifically has never served a real request. Up to this work the
   only certificate it had ever been given was a single self-signed RSA file.
 - **UPnP has never spoken to a real router.** The parsers are tested exhaustively

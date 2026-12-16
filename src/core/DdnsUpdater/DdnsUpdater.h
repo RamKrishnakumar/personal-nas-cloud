@@ -114,6 +114,17 @@ signals:
      */
     void hostnameMismatch(const QString& detail);
 
+    /**
+     * @brief The hostname resolves here. Emitted on every confirmed check.
+     *
+     * The counterpart to hostnameMismatch, and it exists because its absence made that
+     * warning permanent: the window stored the mismatch and had nothing to tell it the
+     * cause had gone. So an owner who went and fixed the hostname watched the warning
+     * stay exactly where it was, with no way to find out whether they had succeeded
+     * short of restarting.
+     */
+    void hostnameResolved(const QString& hostname, const QString& address);
+
 private slots:
     /**
      * @brief Runs one full IP-check-and-update cycle.
@@ -122,7 +133,7 @@ private slots:
      * Also called immediately by start() for an instant first update.
      *
      * Flow:
-     *   GET ipify.org → read WAN IP → compare with m_lastWanIp
+     *   GET ipify.org → read WAN IP → ask core::planDdnsPush() whether to send
      *   → if changed: GET No-IP update URL → parse response → emit signal
      *   → if same: do nothing
      */
@@ -144,6 +155,41 @@ private:
     /// The address No-IP last confirmed, pending the DNS cross-check.
     QString m_expectedIp;
 
+    /**
+     * @brief How long to wait before each re-check, before reporting a mismatch.
+     *
+     * A hostname that has just been updated resolves to its previous address until the
+     * old answer expires — the record's own TTL, plus whatever the local and the
+     * provider's resolvers are caching on top, plus Qt's own 60-second QHostInfo
+     * cache. Checking once, immediately, and then declaring the hostname
+     * misconfigured is how this reported a fault on every genuine address change.
+     *
+     * Widening rather than fixed, so an ordinary propagation delay is caught in thirty
+     * seconds while a real misconfiguration is still reported inside half an hour.
+     */
+    static inline const QList<int> VerifyDelaysMs = {
+        30'000, 120'000, 300'000, 900'000
+    };
+
+    /// How many ladder steps have been used for the current expected address.
+    int m_verifyAttempt = 0;
+
+    /**
+     * @brief Whether the last completed cross-check disagreed.
+     *
+     * Read by core::planDdnsPush(), which treats it as grounds to send the same
+     * address again rather than only to display a warning.
+     */
+    bool m_hostnameResolvesElsewhere = false;
+
+    /**
+     * @brief Whether the last attempt ended in updateFailed().
+     *
+     * The other half of the fix in core::planDdnsPush(). Without it a failure left
+     * m_lastConfirmedIp looking published and suppressed every subsequent retry.
+     */
+    bool m_previousAttemptFailed = false;
+
     // ── Credentials (loaded from config.ini, never hardcoded) ─────────────────
     QString m_username;   ///< No-IP account username
     QString m_password;   ///< No-IP account password
@@ -154,8 +200,16 @@ private:
     QString m_publicHostname;
 
     // ── State ─────────────────────────────────────────────────────────────────
-    QString m_lastWanIp;  ///< Last WAN IP we successfully pushed to No-IP.
-    ///< Empty string on first run — guarantees first update fires.
+    /**
+     * @brief The address No-IP has actually confirmed. Empty until one has been.
+     *
+     * Was `m_lastWanIp`, and the rename is the fix: it used to be written just before
+     * the request was sent, so it recorded what had been *attempted*. A failed attempt
+     * therefore looked identical to a successful one on the next tick, the equality
+     * test found nothing to do, and the updater stopped retrying for as long as the
+     * address held steady. Written only where No-IP says yes.
+     */
+    QString m_lastConfirmedIp;
 
     // ── Qt Infrastructure ─────────────────────────────────────────────────────
     QTimer*                  m_timer; ///< Fires every intervalMs — triggers updateNow()

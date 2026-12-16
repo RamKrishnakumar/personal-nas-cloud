@@ -92,6 +92,15 @@ struct SettingsDraft
     QString keyPath;
     bool    upnpPortForward = false;
 
+    /**
+     * @brief Whether to record qDebug too, which includes a line per HTTP request.
+     *
+     * No validation rule: there is no way to set this wrongly. It is here rather than
+     * read straight from AppConfig so that turning it on goes through the same Save
+     * as everything else, and so the dialog has one source of truth.
+     */
+    bool    verboseDiagnostics = false;
+
     // ── Email notifications ──────────────────────────────────────────────────
     //
     // The owner's own mailbox, because there is no free service a published desktop

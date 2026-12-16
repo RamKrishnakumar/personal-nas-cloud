@@ -2,11 +2,16 @@
 #
 # Turns the commits since the last release into notes somebody would actually read.
 #
-#   usage: scripts/release-notes.sh [<previous-tag>]
+#   usage: scripts/release-notes.sh [<previous-tag> [<end>]]
 #
 # With no argument the previous tag is found the same way scripts/next-version.sh
 # finds it, so the notes always cover exactly the commits the version was calculated
 # from.
+#
+# <end> defaults to HEAD, which is what a release wants. scripts/changelog.sh passes
+# a tag instead, so that a section for an already-published version describes the
+# commits that went into *it* rather than everything since. Without that the
+# changelog's oldest entry would contain the entire project.
 #
 # ── Why this is not just `git log --pretty='- %s'` ──────────────────────────
 #
@@ -31,15 +36,25 @@
 set -eu
 
 previous=${1:-}
+end=${2:-HEAD}
 
 if [ -z "$previous" ]; then
-    previous=$(git tag -l 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
+    # Release tags only. A pre-release tag is the newest tag in the repository for as
+    # long as one is being tested, and taking it as the baseline would describe a
+    # release as containing only the commits since its own last candidate.
+    #
+    # `grep -vx "$end"` because when <end> is itself a tag it is merged into itself,
+    # so it would be picked as its own predecessor and the range would come out
+    # empty. That showed up as the oldest entry in CHANGELOG.md reading
+    # "No changes recorded since v0.6.0" under the heading for v0.6.0.
+    previous=$(git tag -l 'v*' --merged "$end" | grep -vE -- '-rc\.[0-9]+$' \
+               | grep -vx -- "$end" | sort -V | tail -n 1 || true)
 fi
 
 if [ -n "$previous" ]; then
-    range="${previous}..HEAD"
+    range="${previous}..${end}"
 else
-    range="HEAD"          # First release: everything.
+    range="$end"          # First release: everything.
 fi
 
 work=$(mktemp -d)

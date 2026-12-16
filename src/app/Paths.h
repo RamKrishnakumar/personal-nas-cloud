@@ -38,6 +38,22 @@ QString configFile();
 /** Directory for data that can be regenerated, created if missing. */
 QString cacheDirectory();
 
+/**
+ * @brief Directory holding the log files, created if missing.
+ *
+ * Under dataDirectory() on every platform, which on macOS deliberately departs from
+ * the convention of ~/Library/Logs. Qt has no enum for that location, so following it
+ * would mean hand-building the path on one platform — but the deciding argument is
+ * the one this file already makes above: one folder holding everything is the
+ * difference between "open NestDrive's folder" and "open one of NestDrive's folders,
+ * the other one". Somebody reading a log is usually also looking at config.ini.
+ *
+ * Not cacheDirectory(), even though a log is regenerable: this is the one thing that
+ * has to survive the crash it is describing, and a cache is a directory the system
+ * and the owner are both entitled to empty.
+ */
+QString logDirectory();
+
 /** Full path to the SQLite database. Its parent may not exist yet. */
 QString databaseFile();
 
@@ -64,5 +80,17 @@ QString videoDirectory();
  * development build and an installed one.
  */
 void configureApplicationMetadata();
+
+/**
+ * @brief Identifies a pre-release or test build. Empty for a release.
+ *
+ * Something like `rc.3+b99f351` or `test-pr42+b99f351`, set by the release workflow.
+ *
+ * Separate from the version because `project(MyNAS VERSION ...)` accepts only
+ * MAJOR.MINOR.PATCH, so a pre-release cannot carry `-rc.3` in its version number.
+ * Without this, three release candidates of 0.9.0 would all call themselves 0.9.0 and
+ * a tester who found a problem in one could not say which they had installed.
+ */
+QString buildId();
 
 } // namespace app

@@ -1,6 +1,7 @@
 #include "DdnsUpdater.h"
 
 #include "core/Net/ConnectionCheck.h"
+#include "core/Remote/DdnsPush.h"
 
 #include <QCoreApplication>
 #include <QHostAddress>
@@ -105,7 +106,7 @@ void DdnsUpdater::stop()
 {
     qDebug() << "[DDNS] Updater stopped.";
     m_timer->stop();
-    // m_lastWanIp is intentionally preserved so next start()
+    // m_lastConfirmedIp is intentionally preserved so next start()
     // doesn't fire a redundant update if IP hasn't changed
 }
 
@@ -150,18 +151,22 @@ void DdnsUpdater::updateNow()
 
         qDebug() << "[DDNS] Current WAN IP:" << wanIp;
 
-        // ── Step 2: Compare with last known IP ────────────────────────────────
-        // If IP hasn't changed, skip the No-IP update entirely.
-        // This avoids unnecessary API calls and prevents rate limiting.
-        if (wanIp == m_lastWanIp) {
-            qDebug() << "[DDNS] IP unchanged (" << wanIp << ") — skipping update.";
-            return;
-        }
+        // ── Step 2: Decide whether to send anything ───────────────────────────
+        // Three reasons to push, not one. An unchanged address is only grounds for
+        // skipping when the address was actually *confirmed* — after a failed attempt,
+        // or when the hostname resolves elsewhere, the same address has to go again.
+        // See core::planDdnsPush() for what went wrong when this was an equality test.
+        const core::DdnsPushDecision decision =
+            core::planDdnsPush(wanIp, m_lastConfirmedIp, m_previousAttemptFailed,
+                               m_hostnameResolvesElsewhere);
 
-        // IP has changed — cache the new one and push update to No-IP
-        qDebug() << "[DDNS] IP changed from" << m_lastWanIp
-                 << "to" << wanIp << "— sending update to No-IP...";
-        m_lastWanIp = wanIp;
+        // qInfo, not qDebug. This line is the answer to "why has the hostname not
+        // moved", and at the default log detail a qDebug is dropped — so the one
+        // message worth having was the one an installed build could not keep.
+        qInfo().noquote() << "[DDNS]" << decision.explanation;
+
+        if (!decision.send)
+            return;
 
         // ── Step 3: Build the No-IP update URL with query parameters ──────────
         // Final URL format: /nic/update?hostname=nestdrive.ddns.org&myip=1.2.3.4
@@ -191,8 +196,12 @@ void DdnsUpdater::updateNow()
                 this, [this, updateReply, wanIp]() {
 
                     if (updateReply->error() != QNetworkReply::NoError) {
-                        qDebug() << "[DDNS] No-IP request failed:"
-                                 << updateReply->errorString();
+                        // Recorded as failed so the next tick retries rather than
+                        // reporting the address as unchanged for ever.
+                        m_previousAttemptFailed = true;
+
+                        qWarning().noquote() << "[DDNS] ⚠️ No-IP request failed:"
+                                             << updateReply->errorString();
                         emit updateFailed("No-IP update failed: "
                                           + updateReply->errorString());
                         updateReply->deleteLater();
@@ -208,7 +217,17 @@ void DdnsUpdater::updateNow()
                     QString response = QString::fromUtf8(updateReply->readAll()).trimmed();
                     updateReply->deleteLater();
 
-                    qDebug() << "[DDNS] No-IP response:" << response;
+                    // qInfo rather than qDebug, and this one mattered: it is the only
+                    // place No-IP's own words appear, it distinguishes `badauth` from
+                    // `nohost` from `good`, and at the default log detail it was being
+                    // dropped. An installed build could not report the single most
+                    // diagnostic fact in the whole exchange.
+                    //
+                    // The hostname goes with it, because with a DDNS Key the hostname
+                    // in the request is not the hostname being shared, and a response
+                    // on its own cannot say which one was asked about.
+                    qInfo().noquote() << "[DDNS] No-IP answered" << response
+                                      << "for" << m_updateHostname;
 
                     if (response.startsWith("good") || response.startsWith("nochg")) {
                         // Both mean No-IP accepted it. Note what that does and does
@@ -217,11 +236,51 @@ void DdnsUpdater::updateNow()
                         // nothing about what the hostname resolves to, which is a
                         // separate question with its own answer — see
                         // verifyHostname().
+                        //
+                        // Recorded as confirmed only here. Caching it before the
+                        // request — which is what this did until v0.9 — meant a
+                        // failure left the address looking published and suppressed
+                        // every retry. See core::planDdnsPush().
+                        m_lastConfirmedIp       = wanIp;
+                        m_previousAttemptFailed = false;
+
+                        // A fresh acceptance restarts the propagation ladder; the
+                        // retries inside it deliberately do not.
+                        m_verifyAttempt = 0;
+
                         emit updateSucceeded(wanIp, response);
                         verifyHostname(wanIp);
                     } else {
-                        // Any other response is an error — log it for debugging
-                        emit updateFailed("No-IP returned: " + response);
+                        m_previousAttemptFailed = true;
+
+                        // No-IP's own vocabulary, translated once here rather than
+                        // left for the owner to look up. These three are the whole
+                        // list of things that go wrong with a correctly built
+                        // request, and each needs a different action.
+                        QString meaning;
+                        if (response.startsWith("badauth")) {
+                            meaning = tr("The username or password was rejected. If "
+                                         "these are DDNS Key credentials, check the "
+                                         "key has not been regenerated.");
+                        } else if (response.startsWith("nohost")) {
+                            meaning = tr("No-IP has no such hostname under these "
+                                         "credentials. With a DDNS Key the hostname "
+                                         "to update must be all.ddnskey.com, and the "
+                                         "hostname must be assigned to the key.");
+                        } else if (response.startsWith("abuse")) {
+                            meaning = tr("The account is blocked for abuse, usually "
+                                         "from too many updates of an unchanged "
+                                         "address.");
+                        }
+
+                        qWarning().noquote()
+                            << "[DDNS] ⚠️ Update refused:" << response
+                            << (meaning.isEmpty() ? QString() : QStringLiteral("—") + meaning);
+
+                        emit updateFailed(meaning.isEmpty()
+                                              ? tr("No-IP returned: %1").arg(response)
+                                              : tr("No-IP returned %1. %2")
+                                                    .arg(response, meaning));
                     }
                 });
     });
@@ -256,24 +315,68 @@ void DdnsUpdater::onHostnameResolved(const QHostInfo& info)
     if (resolved.isEmpty() || resolved.contains(m_expectedIp)) {
         qInfo().noquote() << "[DDNS] ✅" << m_publicHostname << "resolves to"
                           << resolved.join(QStringLiteral(", "));
+
+        // Cleared, and announced. Without this the window kept a mismatch warning for
+        // the rest of the session after the cause had gone — so the owner fixed the
+        // hostname, watched the warning stay put, and had no way to tell whether it
+        // had worked.
+        m_hostnameResolvesElsewhere = false;
+        m_verifyAttempt             = 0;
+        emit hostnameResolved(m_publicHostname, m_expectedIp);
         return;
     }
+
+    // ── Not yet, which is not the same as wrong ───────────────────────────────
+    // A hostname that has just been updated resolves to its *previous* address until
+    // the old answer expires, so checking once and accusing the owner of a
+    // misconfiguration is how this reported a fault on every genuine address change.
+    //
+    // Retried on a widening ladder first. Only an answer that is still wrong after
+    // all of them is worth raising, by which point propagation has been ruled out.
+    if (m_verifyAttempt < VerifyDelaysMs.size()) {
+        const int delay = VerifyDelaysMs.at(m_verifyAttempt);
+        ++m_verifyAttempt;
+
+        qInfo().noquote()
+            << "[DDNS]" << m_publicHostname << "still resolves to"
+            << resolved.join(QStringLiteral(", ")) << "rather than" << m_expectedIp
+            << "— checking again in" << delay / 1000 << "s (DNS may not have caught "
+               "up yet).";
+
+        QTimer::singleShot(delay, this, [this] { verifyHostname(m_expectedIp); });
+        return;
+    }
+
+    m_hostnameResolvesElsewhere = true;
 
     // Deliberately long, and it names the configuration rather than only the
     // symptom. A hostname resolving somewhere else after a successful update has one
     // overwhelmingly common cause, and somebody looking at this message needs to be
     // sent to the right page of the right website — not left to work out that "DNS
     // mismatch" means "you picked the wrong record type two months ago".
+    // Ordered by how often each turns out to be the answer, and every one of them is
+    // something the owner can check on one page of no-ip.com. The Web Redirect
+    // explanation used to lead this list and was wrong far more often than it was
+    // right: it is the rarest of the three and the hardest to act on, and putting it
+    // first sent people to change a record type that was already correct.
+    //
+    // The "Last Update" column is named first because it settles the question by
+    // itself. If it has not moved, No-IP never applied the update, whatever it
+    // answered — and the problem is the request, not the record.
     const QString detail =
         tr("No-IP accepted the update for %1 and recorded %2, but the name resolves "
-           "to %3 — so every link built from it reaches somewhere else.\n\n"
-           "The usual cause is the hostname being set up as a Web Redirect (or Port 80 "
-           "Redirect) instead of a DNS Host (A) record. A redirect stores the address "
-           "you send and still points the name at No-IP's own servers, which forward "
-           "port 80 to a target typed into their website — so an update can succeed "
-           "for ever while the name never points here.\n\n"
-           "Fix it at no-ip.com: open the hostname and change its type to "
-           "DNS Host (A).")
+           "to %3 — so every link built from it reaches somewhere else. This has been "
+           "rechecked over several minutes, so it is not DNS lag.\n\n"
+           "Check these at no-ip.com, in this order:\n\n"
+           "1. The hostname's \"Last Update\" column. If it is not today, No-IP never "
+           "applied the update even though it said it had — go to 2 and 3.\n\n"
+           "2. If you are using a DDNS Key, the hostname to update must be "
+           "all.ddnskey.com, not the hostname itself, and %1 has to be assigned to "
+           "that key. A key covering no hostnames accepts updates that change "
+           "nothing. Set this in Settings → Public link → \"Hostname to update\".\n\n"
+           "3. The record type. A Web Redirect (or Port 80 Redirect) stores the "
+           "address you send while the name goes on pointing at No-IP's own servers. "
+           "It should be DNS Host (A).")
             .arg(m_publicHostname, m_expectedIp, resolved.join(QStringLiteral(", ")));
 
     qWarning().noquote() << "[DDNS] ⚠️" << detail;

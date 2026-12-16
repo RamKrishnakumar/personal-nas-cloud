@@ -44,6 +44,15 @@ void configureApplicationMetadata()
 #endif
 }
 
+QString buildId()
+{
+#ifdef NESTDRIVE_BUILD_ID_STRING
+    return QStringLiteral(NESTDRIVE_BUILD_ID_STRING);
+#else
+    return QString();
+#endif
+}
+
 namespace paths {
 
 QString dataDirectory()
@@ -56,6 +65,16 @@ QString cacheDirectory()
 {
     return ensureDirectory(
         QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+}
+
+QString logDirectory()
+{
+    const QString directory = dataDirectory();
+    if (directory.isEmpty())
+        return QString();
+
+    return ensureDirectory(
+        QDir(directory).absoluteFilePath(QStringLiteral("logs")));
 }
 
 QString configFile()

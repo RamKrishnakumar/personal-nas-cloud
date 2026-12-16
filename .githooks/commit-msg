@@ -1,0 +1,71 @@
+#!/bin/sh
+#
+# Rejects a commit whose subject would not survive being published.
+#
+# Install it once, per clone:
+#
+#     git config core.hooksPath .githooks
+#
+# Hooks are not cloned with a repository — that is a deliberate security property of
+# git, not an oversight — so this cannot install itself. The line above is in the
+# README and in docs/CI-CD.md.
+#
+# ── Why this is checked at all ──────────────────────────────────────────────
+#
+# Because commit subjects here are published twice over. scripts/next-version.sh reads
+# them to decide whether a release is a minor or a patch, and scripts/changelog.sh
+# turns them into CHANGELOG.md and the notes on the releases page. A subject that
+# parses as nothing does not fail: it silently votes for a patch release, and it
+# appears verbatim, at one in the morning's standard of prose, under "Internal
+# changes" with nothing grouping it.
+#
+# ── What this does not protect ──────────────────────────────────────────────
+#
+# Merges into main are squashed, so what lands there is the *pull request title*, not
+# these subjects. That title is what the changelog is actually built from, and it is
+# checked by .github/workflows/pr-title.yml, which is the gate that matters.
+#
+# This hook is about the history of a branch while it is being worked on, and about
+# not having to rewrite a subject at the end because it was never going to pass.
+
+set -eu
+
+message_file=$1
+subject=$(sed -n '1p' "$message_file")
+
+# ── Exemptions ───────────────────────────────────────────────────────────────
+# Messages git itself writes, which the author did not choose and cannot be asked to
+# make conventional. Amending a merge to say `chore:` would be worse than letting it
+# through: next-version.sh and release-notes.sh both pass --no-merges and never see
+# these at all.
+case "$subject" in
+    'Merge '*|'Revert "'*|'fixup! '*|'squash! '*|'amend! '*)
+        exit 0
+        ;;
+esac
+
+# A commit being written into an in-progress rebase or cherry-pick is not the moment
+# to argue about wording.
+if [ -f "$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)" ]; then
+    exit 0
+fi
+
+repo_root=$(git rev-parse --show-toplevel)
+
+if ! sh "$repo_root/scripts/check-commit-subject.sh" "$subject"; then
+    cat >&2 <<EOF
+
+The commit was not made. Fix the subject above and commit again.
+
+Nothing is lost — the message you wrote is still in
+$(git rev-parse --git-path COMMIT_EDITMSG), so:
+
+    git commit -e -F "$(git rev-parse --git-path COMMIT_EDITMSG)"
+
+reopens it with your text. To check a subject before committing:
+
+    sh scripts/check-commit-subject.sh "your subject here"
+
+EOF
+    exit 1
+fi

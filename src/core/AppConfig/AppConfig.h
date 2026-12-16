@@ -212,6 +212,21 @@ public:
     void setUncleanStartCount(int value);
 
     /**
+     * @brief Whether to record qDebug as well, which includes per-request detail.
+     *
+     * Off by default. This is the switch that makes an installed build able to say
+     * more when something is being reproduced, and the reason the log is otherwise
+     * nearly free: with it off, core::shouldRecord() drops every qDebug, so no amount
+     * of HTTP traffic produces a line.
+     *
+     * Meant to be turned on, used, and turned off again. Nothing enforces that — a
+     * 6 MiB ceiling is cheap enough that leaving it on is not a problem — but the
+     * useful signal thins out considerably once every request is in there.
+     */
+    bool verboseDiagnostics() const;
+    void setVerboseDiagnostics(bool value);
+
+    /**
      * @brief Which service is asked to connect back, for the outside check.
      *
      * A URL template whose `%1` is replaced with the percent-encoded address to
