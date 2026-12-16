@@ -735,10 +735,33 @@ set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
 set(CPACK_NSIS_PACKAGE_NAME          "NestDrive")
 set(CPACK_NSIS_DISPLAY_NAME          "NestDrive ${PROJECT_VERSION}")
 
-# Upgrading in place otherwise leaves the previous version's Qt DLLs behind, and a
-# stale DLL beside a new executable fails at load time with a message that names
-# neither version.
-set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+# ── Upgrading in place, without asking ──────────────────────────────────────
+# Stable across versions, and set explicitly rather than left to CPack's default of
+# CPACK_PACKAGE_INSTALL_DIRECTORY. The default happens to be right — "NestDrive",
+# with no version in it — but an upgrade finding the previous install depends
+# entirely on this key not moving, and a default that silently changed between CMake
+# releases would break that in a way nothing would report.
+set(CPACK_PACKAGE_INSTALL_REGISTRY_KEY "NestDrive")
+
+# OFF, and the previous version is cleared out by the preinstall block below instead.
+#
+# ON does work: CPack's template reads the uninstall string, runs the old uninstaller
+# with /S, and that part is correct. What it also does is stop and ask first —
+#
+#     NestDrive is already installed.
+#     Do you want to uninstall the old version before installing the new one?
+#
+# — which is a question nobody installing an update has the information to answer, and
+# which reads as though saying No were a supported way to upgrade. It is not: leaving
+# the old files in place is how the previous version's Qt DLLs end up beside the new
+# executable, and a stale DLL fails at load time with a message naming neither
+# version. So the question has only one right answer, and it should not be asked.
+#
+# The prompt lives in the template's .onInit and no CPACK_NSIS_* variable removes it,
+# so the alternative was to vendor a thousand-line NSIS.template.in into this
+# repository and keep it in step with whatever CMake the runner installs. Clearing
+# the directory ourselves is a dozen lines in a hook that already exists.
+set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL OFF)
 
 # ── Closing the running application before replacing it ──────────────────────
 # The defect this fixes, reported against v0.7's installer:
@@ -818,6 +841,28 @@ set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS [[
     Pop $0
     Sleep 1000
   nestdrive_not_running:
+
+  ; ── Clear the previous version out, without asking ────────────────────────
+  ; What CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL would do, minus the question.
+  ; See the note above that variable for why the question has only one right answer.
+  ;
+  ; Guarded on our own executable being there, so this can never empty a directory
+  ; somebody chose that NestDrive had not previously been installed into.
+  ;
+  ; Nothing the owner made is in here. config.ini, the database, the thumbnail cache,
+  ; the managed certificate and the logs all live under %APPDATA%\\NestDrive — see
+  ; app::paths::dataDirectory() — which is untouched by this and by the uninstaller.
+  ; That separation is why clearing the install tree is safe at all.
+  IfFileExists '$INSTDIR\\MyNAS.exe' 0 nestdrive_no_previous
+    DetailPrint 'Removing the previous version...'
+    ; Out of the directory before removing it: the core installation section has
+    ; already made $INSTDIR the working directory, and Windows will not delete a
+    ; directory that a process is sitting in. SetOutPath restores it afterwards and
+    ; recreates it, which is what the file copy that follows expects.
+    SetOutPath '$TEMP'
+    RMDir /r '$INSTDIR'
+    SetOutPath '$INSTDIR'
+  nestdrive_no_previous:
 ]])
 
 # The same thing for the uninstaller, which otherwise leaves MyNAS.exe and the
