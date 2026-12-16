@@ -44,7 +44,25 @@ endif()
 
 project(MyNAS VERSION "${NESTDRIVE_VERSION}" LANGUAGES CXX)
 
-message(STATUS "MyNAS version ${PROJECT_VERSION}")
+# ── Which build this is, when the version cannot say ─────────────────────────
+# Empty for a release, and that is the normal value. Set by the release workflow to
+# something like "rc.3+b99f351" or "test-pr42+b99f351".
+#
+# It exists because project(VERSION ...) above accepts only MAJOR.MINOR.PATCH, so a
+# pre-release cannot put "-rc.3" in the version number — configure would fail. Three
+# release candidates of 0.9.0 would therefore all report themselves as 0.9.0, and a
+# tester who found a problem in one of them would have no way to say which.
+#
+# Logged at startup beside the TLS backend, where core::Logger now records it to a
+# file somebody can actually read.
+set(NESTDRIVE_BUILD_ID "" CACHE STRING
+    "Identifies a pre-release or test build, e.g. rc.3+b99f351. Empty for a release.")
+
+if(NESTDRIVE_BUILD_ID)
+    message(STATUS "MyNAS version ${PROJECT_VERSION} (build ${NESTDRIVE_BUILD_ID})")
+else()
+    message(STATUS "MyNAS version ${PROJECT_VERSION}")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -308,6 +326,7 @@ endif()
 # Read by app::configureApplicationMetadata(), which puts it in the window title.
 target_compile_definitions(nestdrive_core PRIVATE
     NESTDRIVE_VERSION_STRING="${PROJECT_VERSION}"
+    NESTDRIVE_BUILD_ID_STRING="${NESTDRIVE_BUILD_ID}"
 )
 
 target_include_directories(nestdrive_core PUBLIC

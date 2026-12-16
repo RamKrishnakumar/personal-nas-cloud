@@ -44,6 +44,15 @@ void configureApplicationMetadata()
 #endif
 }
 
+QString buildId()
+{
+#ifdef NESTDRIVE_BUILD_ID_STRING
+    return QStringLiteral(NESTDRIVE_BUILD_ID_STRING);
+#else
+    return QString();
+#endif
+}
+
 namespace paths {
 
 QString dataDirectory()

@@ -81,4 +81,16 @@ QString videoDirectory();
  */
 void configureApplicationMetadata();
 
+/**
+ * @brief Identifies a pre-release or test build. Empty for a release.
+ *
+ * Something like `rc.3+b99f351` or `test-pr42+b99f351`, set by the release workflow.
+ *
+ * Separate from the version because `project(MyNAS VERSION ...)` accepts only
+ * MAJOR.MINOR.PATCH, so a pre-release cannot carry `-rc.3` in its version number.
+ * Without this, three release candidates of 0.9.0 would all call themselves 0.9.0 and
+ * a tester who found a problem in one could not say which they had installed.
+ */
+QString buildId();
+
 } // namespace app

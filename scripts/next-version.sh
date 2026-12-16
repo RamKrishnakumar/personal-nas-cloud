@@ -3,7 +3,11 @@
 # Works out the next release version from the commits since the last release tag,
 # following Conventional Commits. Prints just the number, e.g. 0.7.0.
 #
-#   usage: scripts/next-version.sh [--explain]
+#   usage: scripts/next-version.sh [--explain] [--rc]
+#
+# With --rc it prints a pre-release instead, e.g. 0.9.0-rc.3, numbered from the rc
+# tags that already exist for that version. That is what a merge to main publishes;
+# the plain form is what promoting one to a real release publishes.
 #
 # Nobody edits a version by hand, and nothing has to be committed back: the previous
 # version comes from the last `v*` tag, so the tags are the record. That is also what
@@ -37,15 +41,75 @@
 set -eu
 
 explain=0
-[ "${1:-}" = "--explain" ] && explain=1
+rc=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --explain) explain=1 ;;
+        --rc)      rc=1 ;;
+        *)
+            echo "next-version: unknown option $arg" >&2
+            echo "usage: scripts/next-version.sh [--explain] [--rc]" >&2
+            exit 2
+            ;;
+    esac
+done
 
 note() { [ "$explain" -eq 1 ] && printf '%s\n' "$*" >&2 || true; }
+
+# ── Release tags only ────────────────────────────────────────────────────────
+# Pre-release tags are deliberately excluded from every calculation here, and this
+# is load-bearing rather than tidy.
+#
+# Merging to main publishes v<next>-rc.N, so those tags accumulate between releases
+# and are the newest tags in the repository by the time the release is cut. Taken as
+# the baseline, v0.9.0-rc.3 would be read as version 0.9.0 with a stray suffix, the
+# commit range would start at the pre-release instead of the last real release, and
+# the published version would be wrong — silently, and in a way that only shows up
+# as a version number nobody expected.
+#
+# `sort -V` rather than `git --sort=-v:refname`, because git's version sort places a
+# pre-release *after* the release it precedes unless versionsort.suffix is configured
+# in the repository — which is a setting a fresh clone does not have.
+release_tags() {
+    git tag -l 'v*' --merged HEAD | grep -vE -- '-rc\.[0-9]+$' || true
+}
+
+newest_release_tag() {
+    release_tags | sort -V | tail -n 1
+}
+
+# ── Printing the answer ──────────────────────────────────────────────────────
+# One function for both exits, so --rc cannot be honoured on one path and forgotten
+# on the other. That mattered: the no-tags-yet branch below returns early.
+#
+# The pre-release number counts the rc tags that already exist for *this* version
+# rather than keeping a counter anywhere. Tags are the record — the same principle
+# the rest of this script runs on — so a rebuilt runner, a reverted commit or a
+# deleted draft cannot put the sequence out of step with what is published.
+emit() {
+    version=$1
+
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$version"
+        return 0
+    fi
+
+    highest=$(git tag -l "v${version}-rc.*" \
+              | sed -n "s/^v${version}-rc\.\([0-9][0-9]*\)$/\1/p" \
+              | sort -n | tail -n 1)
+
+    next=$(( ${highest:-0} + 1 ))
+
+    note "Pre-releases of ${version} so far: ${highest:-none} → rc.${next}"
+    printf '%s-rc.%s\n' "$version" "$next"
+}
 
 # ── Where to count from ──────────────────────────────────────────────────────
 # --merged HEAD so that a tag on some other branch cannot be mistaken for the last
 # release of this one. Sorted by version rather than by date, because a patch
 # released after a minor would otherwise look like the newer baseline.
-last_tag=$(git tag -l 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
+last_tag=$(newest_release_tag)
 
 if [ -z "$last_tag" ]; then
     # No release has been tagged yet, so there is no baseline to bump from and no
@@ -60,7 +124,7 @@ if [ -z "$last_tag" ]; then
     fi
 
     note "No release tag found. Treating $baseline from CMakeLists.txt as the first release."
-    printf '%s\n' "$baseline"
+    emit "$baseline"
     exit 0
 fi
 
@@ -133,4 +197,4 @@ else
     patch=$((patch + 1))
 fi
 
-printf '%s.%s.%s\n' "$major" "$minor" "$patch"
+emit "$(printf '%s.%s.%s' "$major" "$minor" "$patch")"

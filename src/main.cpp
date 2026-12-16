@@ -51,6 +51,19 @@ int main(int argc, char* argv[])
     // rounds of investigation on macOS: a handshake that fails after the certificate
     // loads, the socket binds and the firewall allows it is a handshake with no TLS
     // library underneath. QSslSocket::supportsSsl() being false says so in one line.
+    // Which build this actually is, before anything else is reported about it. A
+    // pre-release cannot say so in its version number — project(VERSION ...) takes
+    // only MAJOR.MINOR.PATCH — so without this line three candidates of the same
+    // version are indistinguishable in a report from whoever tested them.
+    if (const QString build = app::buildId(); !build.isEmpty()) {
+        qInfo().noquote() << "[Startup] NestDrive"
+                          << QCoreApplication::applicationVersion()
+                          << "— build" << build << "(not a release build)";
+    } else {
+        qInfo().noquote() << "[Startup] NestDrive"
+                          << QCoreApplication::applicationVersion();
+    }
+
     qInfo().noquote() << "[TLS] Backend:" << core::describeTlsBackend();
 
     // Flushed on the way out, since the buffered tail of a session is the part most
