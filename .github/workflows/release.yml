@@ -2,43 +2,46 @@
 #
 # ── The three channels ───────────────────────────────────────────────────────
 #
-#   test     A pull request into main. Builds all three packages and uploads them
-#            as artifacts, labelled with the PR number and commit. Publishes
-#            nothing. This is what makes a package testable *before* anything is
-#            released, which used to need two merges.
+#   test     A pull request, into either branch. Builds all three packages and
+#            uploads them as artifacts labelled with the PR number and commit.
+#            Publishes nothing. On a pull request into production this is also what
+#            proves the release will package before the merge that ships it.
 #
 #   rc       A merge into main. Publishes a GitHub pre-release, v0.9.0-rc.N,
-#            downloadable at once and marked as not for general use.
+#            downloadable at once and marked as not for general use. **This is the
+#            package to test.** It exists so that finding a bug no longer requires
+#            having already published a release to find it in.
 #
-#   release  A deliberate promotion — Actions → Release → Run workflow → Promote.
-#            Republishes the bytes an rc was already tested with, under v0.9.0, and
-#            moves production to the commit they were built from.
+#   release  A merge of main into production. Publishes v0.9.0 and records it in
+#            CHANGELOG.md on main.
+#
+# Releasing is still only ever from production, and only ever by merging into it.
+# What changed is that a testable package now exists before that merge, in two
+# places: on the pull request, and as the pre-release that every merge to main cuts.
 #
 # The version number is identical in all three; only what is published differs. Which
 # channel a run is gets decided once, in the `version` job, so that a pull request
 # cannot acquire the ability to publish by accident — and so that there is one place
 # to read rather than three `if:` expressions to reconcile.
 #
-# ── Why promoting does not rebuild ───────────────────────────────────────────
-#
-# Because then the release would contain bytes nobody installed. A rebuild from the
-# same commit is very probably identical, and a release should not rest on "very
-# probably". The promote job downloads the pre-release's own files and re-uploads
-# them, so what ships is what was tested.
-#
 # ── Where the version comes from ─────────────────────────────────────────────
 #
 # scripts/next-version.sh, from the Conventional Commits since the last release tag.
 # NOT from project(MyNAS VERSION ...) in CMakeLists.txt — this header claimed that
 # for three releases and it was never true; CMakeLists only holds a fallback for a
-# build with no tags to go on. Nothing is committed back: the tags are the record.
+# build with no tags to go on.
 #
-# ── What production is now ───────────────────────────────────────────────────
+# Pre-release tags are excluded from that calculation. They accumulate on main while
+# a version is being tested and are the newest tags in the repository, so taking one
+# as the baseline would read v0.9.0-rc.3 as version 0.9.0 and compute the next
+# release from the wrong range — silently.
 #
-# A pointer to the last published commit, moved by the promote job, so a hotfix has a
-# known-good place to branch from. It is no longer a trigger and nothing is built
-# from it. Rolling back a bad release does not need it at all — every earlier release
-# stays downloadable on the releases page for ever.
+# ── Why production still uses a merge commit, not a squash ───────────────────
+#
+# Because the version is calculated from the commits in `last_tag..HEAD`, and
+# squashing main into production collapses them into one subject. A release whose
+# range contained a `feat:` would then ship as a patch. docs/CI-CD.md §3b has the
+# full reasoning; it is unchanged by any of this.
 #
 # Those are two separate questions, and conflating them deadlocks a pull request.
 #
@@ -67,15 +70,10 @@ name: Release
 
 on:
   push:
-    branches: [main]
+    branches: [main, production]
   pull_request:
-    branches: [main]
+    branches: [main, production]
   workflow_dispatch:
-    inputs:
-      promote:
-        description: 'Promote the newest pre-release of this version to a full release'
-        type: boolean
-        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -98,15 +96,18 @@ jobs:
       # Three ways to be legitimately here, and nothing else. On a pull request
       # github.ref is refs/pull/N/merge, so the branch has to be read from
       # github.base_ref instead — comparing github.ref would reject every PR.
-      - name: Refuse to run for anything but main
+      - name: Refuse to run for anything but main or production
         if: >-
           !(
-            (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-            (github.event_name == 'pull_request' && github.base_ref == 'main') ||
-            (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+            (github.event_name == 'push' &&
+              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/production')) ||
+            (github.event_name == 'pull_request' &&
+              (github.base_ref == 'main' || github.base_ref == 'production')) ||
+            (github.event_name == 'workflow_dispatch' &&
+              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/production'))
           )
         run: |
-          echo "::error::This workflow is for the main branch only."
+          echo "::error::This workflow runs for main and production only."
           echo "event=${{ github.event_name }} ref=${{ github.ref }} base=${{ github.base_ref }}"
           exit 1
 
@@ -133,21 +134,26 @@ jobs:
 
           # ── Which of the three things is this run ────────────────────────────
           # The version number is the same in all three. What differs is what gets
-          # published and under what name, and keeping that in one place is what
-          # stops a pull request being able to publish anything at all.
+          # published and under what name, and keeping that decision in one place is
+          # what stops a pull request being able to publish anything at all.
           #
-          #   test     a pull request into main. Packages, uploads them as build
-          #            artifacts, publishes nothing.
-          #   rc       a merge into main. Publishes a pre-release, downloadable
-          #            immediately and marked as not for general use.
-          #   release  a deliberate promotion. Republishes the bytes an rc was
-          #            already tested with, under the real version.
+          #   test     A pull request, into either branch. Packages, uploads them as
+          #            build artifacts, publishes nothing. On a pull request into
+          #            production this is also what proves the release will package.
+          #   rc       A merge into main. Publishes a pre-release, downloadable at
+          #            once and marked as not for general use. This is the package to
+          #            test, and the reason a release no longer has to be cut before
+          #            anybody can install anything.
+          #   release  A merge into production. Publishes the release and records it
+          #            in the changelog.
+          short=$(git rev-parse --short HEAD)
+
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             channel=test
             tag=
-            suffix="-test-pr${{ github.event.number }}-$(git rev-parse --short HEAD)"
-            build_id="test-pr${{ github.event.number }}+$(git rev-parse --short HEAD)"
-          elif [ "${{ inputs.promote }}" = "true" ]; then
+            suffix="-test-pr${{ github.event.number }}-${short}"
+            build_id="test-pr${{ github.event.number }}+${short}"
+          elif [ "${{ github.ref }}" = "refs/heads/production" ]; then
             channel=release
             tag="v${version}"
             suffix=
@@ -157,7 +163,7 @@ jobs:
             channel=rc
             tag="v${rc}"
             suffix=
-            build_id="${rc#*-}+$(git rev-parse --short HEAD)"
+            build_id="${rc#*-}+${short}"
           fi
 
           # ── Never publish over something already published ──────────────────
@@ -204,12 +210,6 @@ jobs:
     name: Windows installer
     needs: version
     runs-on: windows-latest
-
-    # Promoting does not rebuild. The whole point of a pre-release is that somebody
-    # installed those exact bytes and found them sound, and a rebuild — however
-    # faithful — ships something nobody tested. The promote job republishes the
-    # artifacts the rc was cut from instead.
-    if: needs.version.outputs.channel != 'release'
 
     env:
       VERSION:  ${{ needs.version.outputs.version }}
@@ -348,7 +348,6 @@ jobs:
     name: macOS disk image
     needs: version
     runs-on: macos-latest        # macos-latest is arm64, which is the target here.
-    if: needs.version.outputs.channel != 'release'
     env:
       VERSION:  ${{ needs.version.outputs.version }}
       BUILD_ID: ${{ needs.version.outputs.build_id }}
@@ -438,7 +437,6 @@ jobs:
     name: Linux AppImage
     needs: version
     runs-on: ubuntu-latest
-    if: needs.version.outputs.channel != 'release'
     env:
       VERSION:  ${{ needs.version.outputs.version }}
       BUILD_ID: ${{ needs.version.outputs.build_id }}
@@ -765,9 +763,9 @@ jobs:
           **Settings -> Advanced -> View recent log**, so anything found in it can be
           tied back to this exact build.
 
-          When it has been tested on Windows and macOS, promote it:
-          **Actions -> Release -> Run workflow -> Promote**. That publishes
-          \`v${VERSION}\` from these exact files, without rebuilding them.
+          When it has been tested on Windows and macOS, open a pull request from
+          \`main\` into \`production\` and merge it. That publishes \`v${VERSION}\`
+          and records it in the changelog.
           EOF
 
           sh scripts/release-notes.sh >> notes.md
@@ -785,13 +783,22 @@ jobs:
 
           gh release view "$TAG"
 
-  # ── Promoting a tested pre-release to a release ────────────────────────────
-  promote:
-    name: Promote to a release
-    needs: version
+  # ── Merging main into production publishes the release ─────────────────────
+  publish:
+    name: Publish the release
+    needs: [version, windows, macos, linux]
     runs-on: ubuntu-latest
+
+    # A pull request into production builds all three packages and stops here, which
+    # is what lets the packaging jobs be required checks on that merge: the pull
+    # request proves it packages, and the merge is what ships.
+    #
+    # Do NOT make this job itself a required check. A skipped job reports as skipped
+    # rather than successful, so requiring it would block every pull request on a job
+    # that cannot run until after the merge it is blocking.
     if: needs.version.outputs.channel == 'release'
 
+    # The only job in either workflow that can write to the repository.
     permissions:
       contents: write
 
@@ -801,41 +808,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
 
     steps:
+      # fetch-depth: 0 because the release notes are generated from the commits
+      # between tags, and a shallow clone has neither the tags nor the history.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Find the pre-release to promote
-        id: source
-        run: |
-          # The newest rc of *this* version. Sorted numerically on the rc number
-          # rather than lexically, or rc.10 would be taken as older than rc.9.
-          rc=$(git tag -l "v${VERSION}-rc.*" \
-               | sed -n "s/^v${VERSION}-rc\.\([0-9][0-9]*\)$/\1/p" \
-               | sort -n | tail -n 1)
-
-          if [ -z "$rc" ]; then
-            echo "::error::No pre-release of ${VERSION} exists to promote."
-            echo "Merge to main first — that publishes v${VERSION}-rc.1."
-            exit 1
-          fi
-
-          echo "tag=v${VERSION}-rc.${rc}" >> "$GITHUB_OUTPUT"
-
-      - name: Download the bytes that were tested
-        run: |
-          # Downloaded and re-uploaded rather than rebuilt, and this is the point of
-          # the whole promote path. A rebuild from the same commit is very probably
-          # identical, and "very probably" is not what a release should rest on:
-          # somebody installed these exact files and found them sound, so these are
-          # the files that ship.
-          mkdir -p out
-          gh release download "${{ steps.source.outputs.tag }}" --dir out
-
-          # Regenerated below against the released set, so the old one would only be
-          # a second, stale answer to the same question.
-          rm -f out/SHA256SUMS.txt
-          ls -la out
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: out
 
       - name: Checksums
         working-directory: out
@@ -862,37 +845,45 @@ jobs:
           **Remote access…** — see `docs/REMOTE-ACCESS.md`.
           HEADER
 
+          # Grouped into what the reader came for rather than a flat list of commit
+          # subjects. The script finds the previous tag the same way
+          # scripts/next-version.sh does — release tags only, pre-releases ignored —
+          # so the notes cover exactly the commits the version was calculated from.
           sh scripts/release-notes.sh >> notes.md
+
           cat notes.md
 
-      - name: Publish
+      - name: Create or update the release
         run: |
-          # Tagged on the commit the pre-release was built from, not on whatever main
-          # happens to be now. The two differ as soon as anything is merged while a
-          # pre-release is being tested, and tagging the newer commit would attach the
-          # release to code these binaries were not built from.
-          source_commit=$(git rev-parse "${{ steps.source.outputs.tag }}^{commit}")
-          echo "RELEASED_COMMIT=$source_commit" >> "$GITHUB_ENV"
-
-          gh release create "$TAG" out/* \
-            --title "NestDrive $TAG" \
-            --notes-file notes.md \
-            --target "$source_commit"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG exists — replacing its files."
+            gh release upload "$TAG" out/* --clobber
+            gh release edit   "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" out/* \
+              --title "NestDrive $TAG" \
+              --notes-file notes.md
+          fi
 
           gh release view "$TAG"
 
-      - name: Regenerate CHANGELOG.md on main
+      - name: Record the release in the changelog on main
         run: |
-          # The one thing in this pipeline that is committed back, and the exception
-          # is deliberate rather than a slip. Everywhere else the tags are the record
-          # and nothing is written to a tracked file — but a changelog nobody can read
-          # without running a script is not a changelog, and the tag it describes does
-          # not exist until the release above is published, so it cannot be generated
-          # by the pull request that leads to it.
+          # The one thing in this pipeline committed back to a tracked file, and the
+          # exception is deliberate. Everywhere else the tags are the record and
+          # nothing is written down — but a changelog nobody can read without running
+          # a script is not a changelog, and the tag it describes does not exist until
+          # the release above is published, so it cannot be generated by the pull
+          # request that leads to it.
           #
-          # It is derived, not authored: CI checks it against the tags on every push,
-          # so this commit can only ever bring the file into line with what is already
-          # true.
+          # Written to main rather than to production, because main is the branch
+          # people read and the one the next release is prepared on. production
+          # receives it at the next merge, so its copy is one release behind — which
+          # is why ci.yml does not run the changelog check there.
+          #
+          # It is derived, not authored: CI verifies it against the tags on every push
+          # to main, so this commit can only bring the file into line with what is
+          # already true.
           git fetch origin main
           git checkout -B main origin/main
 
@@ -909,23 +900,10 @@ jobs:
           git add CHANGELOG.md
           git commit -m "docs: record ${TAG} in the changelog"
 
-          # May be refused if main is protected against direct pushes, which is a
-          # reasonable thing for it to be. If it is, allow this workflow as a bypass
-          # actor rather than opening the branch up — see docs/CI-CD.md.
+          # Refused if main is protected against direct pushes, which is a reasonable
+          # thing for it to be. If it is, allow this workflow as a bypass actor rather
+          # than opening the branch up — see docs/CI-CD.md.
           git push origin main
-
-      - name: Move production to the released commit
-        run: |
-          # production is a pointer to the last thing published, kept so a hotfix has
-          # a known-good place to branch from. It is no longer a release trigger and
-          # nothing is built from it.
-          #
-          # --force-with-lease rather than --force: if anybody has pushed to
-          # production since this job read it, the push is refused rather than
-          # discarding their work. production must permit this push — see
-          # docs/CI-CD.md for the ruleset it needs.
-          git push --force-with-lease origin \
-            "$RELEASED_COMMIT:refs/heads/production"
 
           {
             echo "### Released"
@@ -933,7 +911,5 @@ jobs:
             echo "| | |"
             echo "|---|---|"
             echo "| Tag | \`$TAG\` |"
-            echo "| Promoted from | \`${{ steps.source.outputs.tag }}\` |"
-            echo "| Commit | \`$RELEASED_COMMIT\` |"
-            echo "| production | moved to the released commit |"
+            echo "| Changelog | recorded on \`main\` |"
           } >> "$GITHUB_STEP_SUMMARY"

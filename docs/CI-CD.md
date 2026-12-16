@@ -2,13 +2,14 @@
 
 How NestDrive gets tested on every change and packaged for three platforms.
 
-Two workflows, with one rule between them: **`ci.yml` tests, `release.yml` packages and
-publishes, and `release.yml` only ever runs on `main`.**
+Two workflows, with one rule between them: **`ci.yml` tests, `release.yml` packages, and
+a release is only ever published by merging `main` into `production`.**
 
-It used to run only on `production`, which meant two merges to get a package anybody
-could install, and a new version number every time you wanted to test one. It now has
-three channels — artifacts on a pull request, a pre-release on a merge, a release when
-you say so — described in [§4](#4-cutting-a-release).
+What changed in v0.9 is not where releases come from — that is still `production` — but
+that **a testable package now exists before that merge**. Previously nothing
+installable existed until a release had been published, so a bug could only be found
+after it was public. Now every pull request produces artifacts and every merge to `main`
+produces a pre-release. See [§4](#4-cutting-a-release).
 
 ---
 
@@ -89,21 +90,22 @@ reporting history.
 
 ## 2. What the release workflow produces
 
-`.github/workflows/release.yml`. Only `main` triggers it; everything else is refused by
-the `version` job, which is also the single place deciding which of the three channels a
-run is.
+`.github/workflows/release.yml`. Only `main` and `production` trigger it; everything else
+is refused by the `version` job, which is also the single place deciding which of the
+three channels a run is.
 
 | Trigger | Builds packages | Publishes | Can write to the repository |
 |---|---|---|---|
 | Pull request into `main` | yes | artifacts only | `pull-requests: write`, nothing more |
-| Push to `main` (the merge) | yes | pre-release | `contents: write` |
-| `workflow_dispatch` → Promote | **no**, reuses the rc's files | release | `contents: write` |
+| Push to `main` (the merge) | yes | **pre-release** `v0.9.0-rc.N` | `contents: write` |
+| Pull request into `production` | yes | artifacts only | `pull-requests: write`, nothing more |
+| Push to `production` (the merge) | yes | **release** `v0.9.0` + changelog | `contents: write` |
 
-A pull request proves the thing packages on all three platforms *and* hands you
-something installable, without ever holding permission to publish a release. That
-permission boundary is deliberate: a workflow triggered by a pull request that can write
-releases is the standard way this kind of pipeline becomes a way to ship arbitrary code,
-and one author is not a reason to build the habit in.
+A pull request proves the thing packages on all three platforms *and* hands you something
+installable, without ever holding permission to publish a release. That permission
+boundary is deliberate: a workflow triggered by a pull request that can write releases is
+the standard way this kind of pipeline becomes a way to ship arbitrary code, and one
+author is not a reason to build the habit in.
 
 See [§4](#4-cutting-a-release) for the procedure and the reasoning.
 
@@ -184,13 +186,8 @@ Releasing is therefore: **merge to `production`.** Nothing else.
 
 ## 3. One-time setup
 
-> **Partly superseded.** Since releases are cut from `main` rather than by merging into
-> `production`, the settings that actually need to be in place are the four in
-> [§4b](#4b-repository-settings-this-needs). What follows is kept because the
-> *reasoning* about merge methods and required checks still applies, and because §8 and
-> §9 refer back to it — but `production` no longer receives pull requests, so its
-> ruleset no longer needs the packaging jobs as required checks, and the merge-commit
-> rule for it no longer applies. It is moved by the promote job instead.
+> Still current. The four settings worth checking at a glance are summarised in
+> [§4b](#4b-repository-settings-this-needs); the reasoning is here.
 
 Three things to do once, none of which a workflow file can do for itself.
 
@@ -319,38 +316,31 @@ ruleset silently stops matching, which looks like protection and is not.
 
 ## 4. Cutting a release
 
-Three channels, one workflow. The design goal is that a package can be **installed and
-tested before a version exists**, because finding a bug any later means having already
-published it.
+Releases come from `production`, and only by merging `main` into it. That has not
+changed. What changed is that **something installable now exists before that merge**,
+so a bug can be found before it is published rather than after.
 
 | Trigger | Builds | Publishes | Version |
 |---|---|---|---|
 | Push to any branch | `ci.yml`: 3 platforms + every test | — | — |
 | **PR → `main`** | + all three packages | Build artifacts, labelled with the PR number and commit | `0.9.0`, file name carries `-test-pr42-<sha>` |
 | **Merge to `main`** | + all three packages | **Pre-release** | `v0.9.0-rc.N` |
-| **Promote** (manual) | nothing — reuses the tested bytes | **Release**, and moves `production` | `v0.9.0` |
+| **PR → `production`** | + all three packages | Build artifacts | `0.9.0` |
+| **Merge to `production`** | + all three packages | **Release** + changelog | `v0.9.0` |
 
 ### Day to day
 
 1. Work on a branch. Every push gets the full three-platform build and test run.
 2. Open a pull request into `main`. The packaging jobs run and a bot comment appears on
    the PR linking straight to the artifacts. Install one and try it.
-3. Merge. That publishes `v0.9.0-rc.1`, downloadable from the releases page and marked
-   **Pre-release**. Merge again later and you get `rc.2`, and so on.
-4. When an rc has been tested on the platforms you care about:
-   **Actions → Release → Run workflow → Promote**.
+3. Merge. That publishes `v0.9.0-rc.1` — downloadable from the releases page, marked
+   **Pre-release**. Merge another PR later and you get `rc.2`, and so on.
+4. Test an rc on the platforms you care about.
+5. Open a pull request from `main` into `production` and merge it. That publishes
+   `v0.9.0` and records it in `CHANGELOG.md`.
 
-### Why promoting does not rebuild
-
-Because the release would then contain bytes nobody installed. A rebuild from the same
-commit is very probably identical, and a release should not rest on "very probably".
-The promote job downloads the pre-release's own files and re-uploads them under the new
-tag, so what ships is what was tested.
-
-It also tags the **commit the pre-release was built from**, not whatever `main` is at
-the time. Those differ as soon as anything is merged while an rc is being tested, and
-tagging the newer commit would attach the release to code those binaries were not built
-from.
+Steps 2 and 3 are the whole point. Before them, step 5 was the first moment anything
+could be installed.
 
 ### Telling builds apart
 
@@ -363,20 +353,13 @@ candidates of 0.9.0 would all report themselves as 0.9.0.
 problem reported from a test build can be tied to the exact build that produced it:
 **Settings → Advanced → View recent log**.
 
-### What `production` is now
-
-A pointer to the last published commit, moved by the promote job, so a hotfix has a
-known-good place to branch from. **It is no longer a trigger and nothing is built from
-it.**
-
-Rolling back a bad release does not need it: every earlier release stays downloadable on
-the releases page for ever, so going back means installing the previous one.
+A real release has an empty build id, which is how the log says it is one.
 
 ### Controlling the number
 
 Through the commit messages, which is the point. If a release should be a minor rather
-than a patch, the work needs a `feat:` commit in it; if a `fix:` is really a feature,
-say so when committing rather than correcting a version afterwards.
+than a patch, the work needs a `feat:` commit in it; if a `fix:` is really a feature, say
+so when committing rather than correcting a version afterwards.
 
 To know what the version will be before merging, read it off the run — the `Read
 version` job writes the numbers and the reasoning to the workflow summary — or ask
@@ -387,41 +370,44 @@ sh scripts/next-version.sh --explain     # 0.9.0, with its verdict on every comm
 sh scripts/next-version.sh --rc          # 0.9.0-rc.3
 ```
 
-Pre-release tags are deliberately excluded from every calculation. They accumulate
-between releases and are the newest tags in the repository while an rc is being tested,
-so taking one as the baseline would read `v0.9.0-rc.3` as version 0.9.0 and compute the
-next release from the wrong range — silently.
+Pre-release tags are deliberately excluded from every calculation. They accumulate on
+`main` while a version is being tested and are the newest tags in the repository, so
+taking one as the baseline would read `v0.9.0-rc.3` as version 0.9.0 and compute the next
+release from the wrong range — silently, and in a way that only shows up as a version
+nobody expected.
 
 ### Re-running a failed release
 
-`workflow_dispatch` on `main`. Because the version comes from the tags, a run that
-failed before publishing left no tag behind, so the recalculated version is the same
-one and the re-run is genuinely a retry.
+`workflow_dispatch` on `production`. Because the version comes from the tags, a run that
+failed before publishing left no tag behind, so the recalculated version is the same one
+and the re-run is genuinely a retry rather than a new number.
 
-A promotion onto a tag that already exists is **refused**, not clobbered. `main` and
-`production` have been out of step before, and a version computed from `main`'s history
-can name a tag that was cut from `production`; losing a published binary that way is not
-recoverable.
+If a run failed *after* publishing, the tag exists and the next calculation moves past
+it. Uploading to the existing release is still handled (`--clobber`), so a partial
+release can be completed without inventing a version nobody asked for.
 
 ### CHANGELOG.md
 
 Generated by `scripts/changelog.sh` from the release tags and the commits between them,
 using the same grouping as the release notes, so the two cannot disagree.
 
-`ci.yml` checks it against the tags on every push, which catches both an entry added by
-hand — the next release would silently overwrite it — and a release whose changelog was
-never regenerated.
+**It is written only when a release is published** — by the `publish` job, on the merge
+into `production`. Nothing else updates it, and nothing should: the tag it describes does
+not exist until that merge, so it cannot be generated by the pull request leading to it.
+
+It is committed to **`main`**, not `production`, because `main` is the branch people read
+and the one the next release is prepared on. `production` receives it at the next merge,
+so its copy is one release behind — which is correct, and is why `ci.yml` skips the
+changelog check there.
+
+`ci.yml` checks it against the tags on every push to `main` and on every pull request.
+That catches both an entry added by hand, which the next release would silently
+overwrite, and a release whose changelog was never regenerated.
 
 It lists **released versions only**. An "Unreleased" section would change with every
 commit, so a tracked file containing one is out of date the moment anybody commits
-anything, and the check above would fail on every pull request. Work that is committed
-and not yet released is described by the current pre-release's notes instead.
-
-The promote job regenerates and commits it. That is the one thing in this pipeline
-written back to a tracked file, and the exception is deliberate: the tag it describes
-does not exist until the release is published, so it cannot be generated by the pull
-request that leads to it. It is derived, not authored — CI verifies it — so that commit
-can only bring the file into line with what is already true.
+anything, and the check would fail on every pull request. Work that is committed and not
+yet released is described by the current pre-release's notes instead.
 
 ---
 
@@ -434,30 +420,30 @@ Four things, none of which the workflow can set for itself.
 | Allowed merge methods | Settings → General → Pull Requests | Squash **and** merge commits; rebase off |
 | Default squash message | same page | **Pull request title** |
 | `main` merge method | Rulesets → `main` | Squash only |
-| `production` push | Rulesets → `production` | Must permit a force push from Actions |
+| `production` merge method | Rulesets → `production` | Merge commit only |
 
 **Why the squash message matters.** Merges into `main` are squashed, so the commit that
 lands is the **pull request title** — not the individual commit subjects on the branch.
-That title is what `next-version.sh` reads and what the changelog is built from, so it
-is checked by `.github/workflows/pr-title.yml`. If the default squash message is left as
+That title is what `next-version.sh` reads and what the changelog is built from, so it is
+checked by `.github/workflows/pr-title.yml`. If the default squash message is left as
 "Default message", GitHub writes the branch's commit list instead and the version
 calculation reads something nobody wrote deliberately.
 
-**Why `production` needs force pushes.** The promote job moves it to the released
-commit with `--force-with-lease`. The lease means a push is refused if somebody else has
-pushed since the job read the branch, so this is not the blunt instrument it sounds
-like — but the ruleset still has to allow it.
+**Why `production` takes a merge commit and not a squash.** The version is calculated
+from the commits in `last_tag..HEAD`. Squashing `main` into `production` collapses them
+into one subject, so a release whose range contained a `feat:` would ship as a patch.
+§3b has the longer version; it is unchanged.
 
 **If `main` is protected against direct pushes**, the changelog commit at the end of a
-promotion will be refused. Add the workflow as a bypass actor rather than opening the
+release will be refused. Add the workflow as a bypass actor rather than opening the
 branch up.
 
 ### Never merge `main` back into a squashed branch
 
 After a pull request is squash-merged, `main` holds one commit with no shared ancestry
-with the branch it came from. Merging `main` back into that branch therefore conflicts
-on whole files — every file either side touched, with no common base to resolve
-against. This has cost an afternoon once already.
+with the branch it came from. Merging `main` back into that branch therefore conflicts on
+whole files — every file either side touched, with no common base to resolve against.
+This has cost an afternoon once already.
 
 Delete the branch after merging. If it needs to continue, branch fresh from `main` and
 cherry-pick.

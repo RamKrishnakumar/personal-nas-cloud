@@ -293,20 +293,21 @@ It is not beside the executable because that is not writable on an installed bui
 
 ## Release pipeline
 
-Three channels, from one workflow. The design goal was to make a package testable **before** a version is cut, so that finding a bug does not mean having already published it.
+Releases are published by merging `main` into `production`. The design goal was to make a package testable **before** that merge, so finding a bug does not mean having already published it.
 
 | Trigger | Builds | Publishes | Who gets it |
 |---|---|---|---|
 | Push to any branch | 3 platforms + 767 tests | — | nobody |
-| **Pull request → `main`** | + all three packages | Build artifacts, labelled with the PR number and commit | you, for testing |
+| **PR → `main`** | + all three packages | Build artifacts, labelled with the PR number and commit | you, for testing |
 | **Merge to `main`** | + all three packages | **Pre-release** `v0.9.0-rc.N` | anyone you point at it |
-| **Manual promote** | nothing — reuses the tested bytes | **Release** `v0.9.0`, and moves `production` | everyone |
+| **PR → `production`** | + all three packages | Build artifacts | proves it will package |
+| **Merge to `production`** | + all three packages | **Release** `v0.9.0`, and the changelog | everyone |
 
-Promoting does not rebuild. A rebuild from the same commit is very probably identical, and a release should not rest on "very probably" — somebody installed those exact files and found them sound, so those are the files that ship.
+A pre-release cannot carry `-rc.3` in its version number — `project(VERSION)` takes only `MAJOR.MINOR.PATCH` — so `NESTDRIVE_BUILD_ID` carries it instead and is logged at startup. Three candidates of one version are therefore distinguishable in a bug report.
 
 **Versions are derived, never written down.** `scripts/next-version.sh` reads the Conventional Commits since the last release tag: `feat:` raises the minor, `fix:` and `perf:` raise the patch, everything else is recorded without moving the number. Below 1.0 a breaking change raises the minor rather than announcing a stability that has not been decided on. Nothing is committed back — the tags are the record.
 
-`CHANGELOG.md` is generated from the same history, and CI checks it against the tags on every push, so it cannot drift from what was actually released.
+`CHANGELOG.md` is generated from the same history and written only when a release is published. CI checks it against the tags, so it cannot drift from what was actually released.
 
 ---
 

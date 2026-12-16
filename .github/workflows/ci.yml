@@ -71,6 +71,10 @@ jobs:
           echo "Clean — no certificates, keys or config.ini in the index."
 
       - name: CHANGELOG.md must match the tags
+        # Not on production. The release job writes the changelog to main, so
+        # production's copy is one release behind until the next merge brings it
+        # across — which is correct, and would fail this check every time.
+        if: github.ref != 'refs/heads/production' && github.base_ref != 'production'
         run: |
           # The file is generated from the release tags, so it can be checked rather
           # than trusted. Two things this catches, both of which have happened to
